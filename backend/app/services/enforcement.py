@@ -2024,11 +2024,16 @@ async def _process_restore_action(
     source_snapshot = (source.snapshot or {}) if source is not None else {}
     source_progress = source_snapshot.get("progress") or {}
     unknown = set(progress.get("admins_zero_capture") or []) | set(source_progress.get("admins_zero_capture") or [])
+    missing_admins = set(progress["admins_missing"])
+    for uid in sorted(unknown):
+        if uid in missing_admins or await _admin_is_gone(client, panel, uid):
+            missing_admins.add(uid)
+            unknown.remove(uid)
     admins = [
         u for u in (snapshot.get("admins") or limits)
-        if u not in fully_restricted and u not in unknown
+        if u not in fully_restricted and u not in unknown and u not in missing_admins
     ]
-    done_admins: set[str] = set(progress.get("admins_done") or [])
+    done_admins: set[str] = set(progress.get("admins_done") or []) | missing_admins
     failed_admins: dict[str, str] = dict(progress.get("admins_failed") or {})
     admin_attempts: dict[str, int] = dict(progress.get("admin_attempts") or {})
     captured_limits: dict[str, dict] = dict(progress.get("captured_limits") or limits)
@@ -2041,7 +2046,11 @@ async def _process_restore_action(
         if source_progress.get("admin_limit_sources", {}).get(uid) == "live_frozen":
             mau = (limits.get(uid) or {}).get("max_active_users", mau)
         if mau is None:
-            unknown.add(uid)
+            if await _admin_is_gone(client, panel, uid):
+                missing_admins.add(uid)
+                done_admins.add(uid)
+            else:
+                unknown.add(uid)
             admins.remove(uid)
             continue
         desired = {"max_users": 0, "max_active_users": mau}
@@ -2050,6 +2059,8 @@ async def _process_restore_action(
         frozen_targets[uid] = desired
         captured_limits[uid] = desired
     progress["frozen_restore_limits"] = frozen_targets
+    progress["admins_done"] = sorted(done_admins)
+    progress["admins_missing"] = sorted(missing_admins)
     progress["admins_zero_capture"] = sorted(unknown)
     # Old restore records can already be in the user phase with a skipped frozen child.
     if any(uid in frozen_targets and uid not in done_admins for uid in admins):

@@ -679,12 +679,20 @@ def test_resume_legacy_parent_restore_repairs_frozen_child_before_users(tmp_path
             dry_run=False, status=EnforcementActionStatus.done,
             snapshot={"limits": {"C": {"max_users": 50, "max_active_users": 50}}, "admins": ["C"]},
         ))
+        gone = Reseller(panel_id=1, admin_uuid="G", name="Removed child", parent_admin_uuid="P",
+                        enforcement_state=EnforcementState.frozen)
+        s.add(gone)
+        await s.flush()
+        s.add(EnforcementAction(
+            reseller_id=gone.id, action=EnforcementActionType.freeze,
+            dry_run=False, status=EnforcementActionStatus.done, snapshot={"admins": ["G"]},
+        ))
         combined = {"P": {"max_users": 100, "max_active_users": 100},
                     "C": {"max_users": 50, "max_active_users": 50}}
         restore = EnforcementAction(
             reseller_id=parent.id, action=EnforcementActionType.restore,
             dry_run=False, status=EnforcementActionStatus.partial,
-            snapshot={"limits": combined, "admins": ["P", "C"], "password_targets": [],
+            snapshot={"limits": combined, "admins": ["P", "C", "G"], "password_targets": [],
                       "users": {"up": "P", "uc": "C"},
                       "progress": _progress(phase="users", admins_done=["P"], users_done=["up"])},
         )
@@ -704,6 +712,7 @@ def test_resume_legacy_parent_restore_repairs_frozen_child_before_users(tmp_path
             writes.append("user")
 
         from app.services.panel_client.admin_api import UserIdentity
+        monkeypatch.setattr(enforcement.AdminApiClient, "admin_exists", AsyncMock(return_value=False))
         monkeypatch.setattr(enforcement.AdminApiClient, "set_admin_limits", limits)
         monkeypatch.setattr(enforcement.AdminApiClient, "bulk_set_users_enabled", bulk)
         monkeypatch.setattr(enforcement.AdminApiClient, "get_user_identity", AsyncMock(return_value=UserIdentity(2, "C")))
@@ -713,6 +722,8 @@ def test_resume_legacy_parent_restore_repairs_frozen_child_before_users(tmp_path
         await s.refresh(child)
         assert result["done"] == 1 and writes == ["quota", "user"]
         assert restore.affected_count == 2
+        assert restore.snapshot["progress"]["admins_missing"] == ["G"]
+        assert restore.snapshot["progress"]["admins_zero_capture"] == []
         assert child.enforcement_state == EnforcementState.frozen
         assert (child.max_users_snapshot, child.max_active_users_snapshot) == (50, 50)
 
