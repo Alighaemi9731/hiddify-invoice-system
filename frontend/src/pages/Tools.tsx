@@ -614,7 +614,7 @@ export default function Tools() {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
         عملیاتِ نادر و ویژه (با احتیاط استفاده شود)
       </Typography>
-      <Stack spacing={2} sx={{ maxWidth: 1000 }}>
+      <Stack spacing={2}>
         {/* First on the page: the only read-only, diagnostic tool here. */}
         <TrafficAuditTool />
         <RecoverUsersTool />

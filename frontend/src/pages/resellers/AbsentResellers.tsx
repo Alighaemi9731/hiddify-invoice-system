@@ -23,6 +23,7 @@ import DeleteOutlineIcon from "@mui/icons-material/esm/DeleteOutline";
 import { useQuery } from "@tanstack/react-query";
 import { AbsentReseller, deleteAbsentReseller, listAbsentResellers } from "../../api/client";
 import { SortTh, useSort } from "../../components/sortable";
+import { TableScrollArea, tablePageSx } from "../../components/TablePage";
 import { useToast } from "../../components/Toast";
 import { useDialogState } from "../../hooks/useDialogState";
 import { useToastMutation } from "../../hooks/useToastMutation";
@@ -55,7 +56,7 @@ export default function AbsentResellers({ panelId }: { panelId: string }) {
   const confirmRow = confirmDlg.data;
 
   return (
-    <Card sx={{ overflow: "hidden" }}>
+    <Card sx={{ ...tablePageSx, overflow: "hidden" }}>
       <Typography variant="body2" color="text.secondary" sx={{ p: 2, pb: 0 }}>
         {fmtNum(data.length)} نمایندهٔ حذف‌شده از پنل (ردیف آن‌ها هنوز در سامانه باقی مانده است).
       </Typography>
@@ -65,7 +66,8 @@ export default function AbsentResellers({ panelId }: { panelId: string }) {
         </Stack>
       ) : (
         <>
-          <Table size="small" className="resp-table">
+          <TableScrollArea label="نمایندگان غایب">
+          <Table size="small" stickyHeader className="resp-table">
             <TableHead>
               <TableRow>
                 <SortTh id="name" label="نماینده" sortKey={key} dir={dir} onSort={toggle} />
@@ -105,6 +107,7 @@ export default function AbsentResellers({ panelId }: { panelId: string }) {
               )}
             </TableBody>
           </Table>
+          </TableScrollArea>
           {data.length > 25 && (
             <TablePagination
               component="div" count={data.length} page={page}

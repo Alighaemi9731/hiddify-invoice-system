@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Box, Card, Chip, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography,
+  Box, Card, Chip, Table, TableBody, TableCell, TableHead, TableRow, Typography,
 } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
 import { getDebts } from "../api/client";
@@ -8,7 +8,7 @@ import { useSort, SortTh } from "../components/sortable";
 import { DataState } from "../components/DataState";
 import { TablePager } from "../components/TablePager";
 import { fmtToman, fmtNum } from "../format";
-import { TABLE_SCROLL_BOUND } from "../themeTokens";
+import { TableScrollArea, tablePageSx } from "../components/TablePage";
 
 export default function Debts() {
   const { data = [], isLoading, isError, refetch } = useQuery({ queryKey: ["debts"], queryFn: getDebts });
@@ -20,13 +20,13 @@ export default function Debts() {
   const paged = sorted.slice(page * rpp, page * rpp + rpp);
 
   return (
-    <Box>
+    <Box sx={tablePageSx}>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         مجموع بدهی معوق: <b>{fmtToman(total)}</b> — {fmtNum(data.length)} نماینده
       </Typography>
       <DataState isLoading={isLoading} isError={isError} onRetry={refetch}>
-      <Card>
-        <TableContainer sx={{ maxHeight: { xs: "none", sm: TABLE_SCROLL_BOUND } }}>
+      <Card sx={tablePageSx}>
+        <TableScrollArea label="بدهی‌ها">
           <Table size="small" stickyHeader className="resp-table" sx={{ minWidth: { sm: 720 } }}>
             <TableHead>
               <TableRow>
@@ -49,10 +49,10 @@ export default function Debts() {
                   <TableCell dir="ltr">{d.oldest_period}</TableCell>
                 </TableRow>
               ))}
-              {data.length === 0 && <TableRow><TableCell colSpan={7} align="center" sx={{ py: 4, color: "text.secondary" }}>بدهی معوقی وجود ندارد</TableCell></TableRow>}
+              {data.length === 0 && <TableRow><TableCell colSpan={6} align="center" sx={{ py: 4, color: "text.secondary" }}>بدهی معوقی وجود ندارد</TableCell></TableRow>}
             </TableBody>
           </Table>
-        </TableContainer>
+        </TableScrollArea>
         <TablePager count={data.length} page={page} rpp={rpp} onPage={setPage}
           onRpp={(v) => { setRpp(v); setPage(0); }} />
       </Card>

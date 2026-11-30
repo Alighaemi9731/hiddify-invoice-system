@@ -28,7 +28,8 @@ import { chartTooltip } from "../components/chartTooltip";
 import { TablePager } from "../components/TablePager";
 import { CountUp, Reveal } from "../components/motion";
 import { SectionCard, EmptyState } from "../portal/ui";
-import { CHART_FONT, TABLE_SCROLL_BOUND } from "../themeTokens";
+import { CHART_FONT } from "../themeTokens";
+import { TableScrollArea, tablePageSx } from "../components/TablePage";
 import { downloadCsv } from "../csv";
 import { fmtDateTime, fmtGb, fmtNum, fmtToman } from "../format";
 
@@ -287,7 +288,7 @@ function ShopsTable({ rows }: { rows: StorefrontShopRow[] }) {
   );
 
   return (
-    <Card>
+    <Card sx={tablePageSx}>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "center" }}
         sx={{ p: 1.8, borderBottom: 1, borderColor: "divider" }}>
         <TextField
@@ -305,7 +306,7 @@ function ShopsTable({ rows }: { rows: StorefrontShopRow[] }) {
         <Button size="small" startIcon={<DownloadIcon />} onClick={exportCsv}
           disabled={!filtered.length}>خروجی CSV</Button>
       </Stack>
-      <TableContainer sx={{ maxHeight: { xs: "none", sm: TABLE_SCROLL_BOUND } }}>
+      <TableScrollArea label="فهرست فروشگاه‌ها">
         <Table size="small" stickyHeader className="resp-table" sx={{ minWidth: { sm: 980 } }}>
           <TableHead>
             <TableRow>
@@ -376,7 +377,7 @@ function ShopsTable({ rows }: { rows: StorefrontShopRow[] }) {
             )}
           </TableBody>
         </Table>
-      </TableContainer>
+      </TableScrollArea>
       <TablePager count={filtered.length} page={page} rpp={rpp} onPage={setPage}
         onRpp={(v) => { setRpp(v); setPage(0); }} />
     </Card>
@@ -1066,7 +1067,7 @@ export default function StorefrontAnalytics() {
   const trialRate = data?.trial.rate == null ? null : data.trial.rate * 100;
 
   return (
-    <Box>
+    <Box sx={tab === 4 ? tablePageSx : undefined}>
       <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between"
         alignItems={{ xs: "stretch", sm: "center" }} spacing={1.5} sx={{ mb: 2.5 }}>
         <Box>
@@ -1181,7 +1182,7 @@ export default function StorefrontAnalytics() {
             <SegmentedTabs value={tab} onChange={setTab} tabs={TABS} />
           </Box>
 
-          <Reveal key={`${tab}-${period}`}>
+          <Reveal key={`${tab}-${period}`} fill={tab === 4}>
             {tab === 0 && <OverviewTab data={data} />}
             {tab === 1 && <SalesTab data={data} />}
             {tab === 2 && <CustomersTab data={data} />}

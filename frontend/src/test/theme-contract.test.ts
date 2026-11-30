@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PaletteMode } from "@mui/material";
 import { makeTheme } from "../theme";
 import { chartTooltip } from "../components/chartTooltip";
+import { desktopSidebarSx, sidebarDrawerSx, sidebarListSx } from "../components/sidebarStyles";
 import {
   CHART_FONT,
   CHROME_BLUR,
@@ -15,7 +16,6 @@ import {
   SIDEBAR_AMBIENT,
   SIDEBAR_WIDTH,
   SPRING_BEZIER,
-  TABLE_SCROLL_BOUND,
   TIER1_BLUR,
   TIER2_BG,
   TIER2_BLUR,
@@ -64,10 +64,6 @@ describe("themeTokens spec pinning", () => {
     );
   });
 
-  it("table scroll bound is the single D14-confirmed token (C20/DS06)", () => {
-    expect(TABLE_SCROLL_BOUND).toBe("calc(100vh - 300px)");
-  });
-
   it("motion + chart + gloss constants are centralized (G1 sweep, DS08)", () => {
     expect(EASE_ENTRANCE).toEqual([0.22, 1, 0.36, 1]);
     expect(ENTRANCE_BEZIER).toBe("cubic-bezier(.22,1,.36,1)");
@@ -99,6 +95,12 @@ describe("theme consumes the tier tokens (DS03)", () => {
 });
 
 describe("MuiDrawer paper = chrome glass (C16)", () => {
+  it("bounds the desktop sidebar and mobile drawer and lets the menu list scroll", () => {
+    expect(desktopSidebarSx.height).toBe("100dvh");
+    expect(sidebarDrawerSx["& .MuiDrawer-paper"].height).toBe("100dvh");
+    expect(sidebarListSx).toMatchObject({ minHeight: 0, overflowY: "auto" });
+  });
+
   for (const mode of MODES) {
     it(`uses the chrome recipe in ${mode} mode`, () => {
       const paper = overrides(mode, "MuiDrawer", "paper");
@@ -110,6 +112,22 @@ describe("MuiDrawer paper = chrome glass (C16)", () => {
       expect(paper.backgroundImage).toBeTruthy();
     });
   }
+});
+
+describe("responsive table pagination", () => {
+  it("keeps the range and navigation buttons on their own row on phones", () => {
+    const theme = makeTheme("light");
+    const toolbar = theme.components?.MuiTablePagination?.styleOverrides?.toolbar;
+    if (typeof toolbar !== "function") throw new Error("Missing responsive pagination styles");
+    const ownerState = { count: 75, page: 0, rowsPerPage: 50, onPageChange: () => {} };
+    expect(toolbar({ ...ownerState, theme, ownerState })).toMatchObject({
+      [theme.breakpoints.down("sm")]: {
+        display: "grid",
+        gridTemplateAreas: '"label select select" "range range actions"',
+        "& .MuiTablePagination-actions": { gridArea: "actions" },
+      },
+    });
+  });
 });
 
 describe("selected Tab = tier-2 blur (C5 theme site)", () => {

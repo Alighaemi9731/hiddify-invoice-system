@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Box, Button, Card, Chip, InputAdornment, MenuItem, Select, Stack, Table, TableBody, TableCell,
-  TableContainer, TableHead, TableRow, TextField, Typography,
+  TableHead, TableRow, TextField, Typography,
 } from "@mui/material";
 import DownloadIcon from "@mui/icons-material/esm/Download";
 import SearchIcon from "@mui/icons-material/esm/Search";
@@ -12,7 +12,7 @@ import PeriodPicker from "../components/PeriodPicker";
 import { DataState } from "../components/DataState";
 import { TablePager } from "../components/TablePager";
 import { fmtToman, fmtGb, fmtNum, fmtDate, INVOICE_STATUS_FA } from "../format";
-import { TABLE_SCROLL_BOUND } from "../themeTokens";
+import { TableScrollArea, tablePageSx } from "../components/TablePage";
 
 const STATUS_COLOR: any = {
   draft: "default", sent: "info", paid: "success", overdue: "warning",
@@ -54,12 +54,13 @@ export default function FinancialHistory() {
   );
 
   return (
-    <Box>
+    <Box sx={tablePageSx}>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         تاریخچهٔ دائمی مالی: مبلغ و وضعیت پرداختِ فاکتور هر نماینده در هر ماه.
         این سوابق حتی پس از «پاک‌سازی داده‌ها» یا حذف پنل یا نماینده حفظ می‌شوند.
       </Typography>
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mb: 2 }} alignItems="center">
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} useFlexGap flexWrap={{ sm: "wrap" }}
+        sx={{ mb: 2 }} alignItems="center">
         <PeriodPicker value={period} onChange={setPeriod} allowEmpty />
         <TextField size="small" value={q} placeholder="جستجوی نماینده…" onChange={(e) => setQ(e.target.value)}
           InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />
@@ -82,8 +83,8 @@ export default function FinancialHistory() {
           disabled={data.length === 0}>CSV</Button>
       </Stack>
       <DataState isLoading={isLoading} isError={isError} onRetry={refetch}>
-      <Card>
-        <TableContainer sx={{ maxHeight: { xs: "none", sm: TABLE_SCROLL_BOUND } }}>
+      <Card sx={tablePageSx}>
+        <TableScrollArea label="تاریخچهٔ مالی">
           <Table size="small" stickyHeader className="resp-table" sx={{ minWidth: { sm: 720 } }}>
             <TableHead>
               <TableRow>
@@ -112,13 +113,13 @@ export default function FinancialHistory() {
                 </TableRow>
               ))}
               {data.length === 0 && (
-                <TableRow><TableCell colSpan={8} align="center" sx={{ py: 4, color: "text.secondary" }}>
+                <TableRow><TableCell colSpan={7} align="center" sx={{ py: 4, color: "text.secondary" }}>
                   هنوز سابقه‌ای ثبت نشده است
                 </TableCell></TableRow>
               )}
             </TableBody>
           </Table>
-        </TableContainer>
+        </TableScrollArea>
         <TablePager count={totalCount} page={page} rpp={rpp} onPage={setPage}
           onRpp={(v) => { setRpp(v); setPage(0); }} />
       </Card>

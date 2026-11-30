@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Box, Card, Chip, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
+  Box, Card, Chip, Table, TableBody, TableCell, TableHead, TableRow,
 } from "@mui/material";
 import ForumIcon from "@mui/icons-material/esm/Forum";
 import BlockIcon from "@mui/icons-material/esm/Block";
@@ -10,7 +10,7 @@ import { DataState } from "../components/DataState";
 import { TablePager } from "../components/TablePager";
 import SegmentedTabs from "../components/SegmentedTabs";
 import { fmtDate, fmtDateTime, fmtNum } from "../format";
-import { TABLE_SCROLL_BOUND } from "../themeTokens";
+import { TableScrollArea, tablePageSx } from "../components/TablePage";
 
 const DELIV_STATUS: any = { sent: ["ارسال‌شده", "success"], failed: ["ناموفق", "error"], blocked: ["مسدود", "error"], unmatched: ["بدون ربات", "warning"] };
 const KIND_FA: any = { invoice: "فاکتور", reminder1: "یادآوری ۱", reminder2: "یادآوری ۲", warning: "اخطار", payment_ack: "تأیید پرداخت", generic: "عمومی" };
@@ -91,7 +91,7 @@ export default function Logs() {
   );
 
   return (
-    <Box>
+    <Box sx={tablePageSx}>
       <Box sx={{ mb: 2 }}>
         <SegmentedTabs
           value={tab}
@@ -105,8 +105,8 @@ export default function Logs() {
 
       {tab === 0 && (
         <DataState isLoading={dq.isLoading} isError={dq.isError} onRetry={dq.refetch}>
-        <Card>
-          <TableContainer sx={{ maxHeight: { xs: "none", sm: TABLE_SCROLL_BOUND } }}>
+        <Card sx={tablePageSx}>
+          <TableScrollArea label="گزارش ارسال پیام‌ها">
             <Table size="small" stickyHeader className="resp-table" sx={{ minWidth: { sm: 640 } }}>
               <TableHead><TableRow>
                 <TableCell>نماینده</TableCell><TableCell>نوع</TableCell><TableCell>وضعیت</TableCell>
@@ -120,7 +120,9 @@ export default function Logs() {
                       <TableCell>{d.reseller_name || "—"}</TableCell>
                       <TableCell>{KIND_FA[d.kind] || d.kind}</TableCell>
                       <TableCell><Chip size="small" color={color} label={lbl} /></TableCell>
-                      <TableCell sx={{ color: "text.secondary", fontSize: 12 }}>{d.error || ""}</TableCell>
+                      <TableCell sx={{ color: "text.secondary", fontSize: 12 }}>
+                        <Box sx={{ overflowWrap: "anywhere" }}>{d.error || ""}</Box>
+                      </TableCell>
                       <TableCell>{fmtDate(d.created_at)}</TableCell>
                     </TableRow>
                   );
@@ -128,7 +130,7 @@ export default function Logs() {
                 {deliveries.length === 0 && <TableRow><TableCell colSpan={5} align="center" sx={{ py: 4, color: "text.secondary" }}>گزارشی ثبت نشده است</TableCell></TableRow>}
               </TableBody>
             </Table>
-          </TableContainer>
+          </TableScrollArea>
           {pager}
         </Card>
         </DataState>
@@ -136,8 +138,8 @@ export default function Logs() {
 
       {tab === 1 && (
         <DataState isLoading={aq.isLoading} isError={aq.isError} onRetry={aq.refetch}>
-        <Card>
-          <TableContainer sx={{ maxHeight: { xs: "none", sm: TABLE_SCROLL_BOUND } }}>
+        <Card sx={tablePageSx}>
+          <TableScrollArea label="گزارش مسدودسازی">
             <Table size="small" stickyHeader className="resp-table" sx={{ minWidth: { sm: 640 } }}>
               <TableHead><TableRow>
                 <TableCell>نماینده</TableCell><TableCell>اقدام</TableCell><TableCell>وضعیت</TableCell>
@@ -165,7 +167,7 @@ export default function Logs() {
                 {actions.length === 0 && <TableRow><TableCell colSpan={5} align="center" sx={{ py: 4, color: "text.secondary" }}>گزارشی ثبت نشده است</TableCell></TableRow>}
               </TableBody>
             </Table>
-          </TableContainer>
+          </TableScrollArea>
           {pager}
         </Card>
         </DataState>

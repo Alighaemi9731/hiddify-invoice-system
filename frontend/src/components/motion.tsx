@@ -4,15 +4,15 @@ import { ReactNode, useEffect, useState } from "react";
 
 // A soft, slightly-overshooting ease used across all entrances.
 const EASE = EASE_ENTRANCE;
+const fillColumn = { display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0 } as const;
 
 /**
- * Enter-only page transition. Keyed on the route path by the caller so the SPA
- * remounts (and replays the entrance) on every navigation — no exit jank with
- * react-router's <Outlet>. Fade + a gentle rise (RTL-safe: vertical only).
+ * Enter-only transition for the route outlet. Fade + a gentle rise (vertical in RTL/LTR).
  */
-export function PageTransition({ children }: { children: ReactNode }) {
+export function PageTransition({ children, fill }: { children: ReactNode; fill?: boolean }) {
   return (
     <motion.div
+      style={fill ? fillColumn : undefined}
       initial={{ opacity: 0, y: 14 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4, ease: EASE }}
@@ -45,9 +45,10 @@ export function CountUp({
 }
 
 /** Wrap a block to fade-rise it in on mount (optionally delayed). */
-export function Reveal({ children, delay = 0 }: { children: ReactNode; delay?: number }) {
+export function Reveal({ children, delay = 0, fill }: { children: ReactNode; delay?: number; fill?: boolean }) {
   return (
     <motion.div
+      style={fill ? fillColumn : undefined}
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.45, ease: EASE, delay }}

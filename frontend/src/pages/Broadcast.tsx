@@ -242,7 +242,7 @@ export default function Broadcast() {
   };
 
   return (
-    <Box sx={{ maxWidth: 860 }}>
+    <Box>
       <Card sx={{ mb: 2 }}>
         <CardContent>
           <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>

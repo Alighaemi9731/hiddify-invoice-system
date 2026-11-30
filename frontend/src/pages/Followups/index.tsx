@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Box, Button, Card, Checkbox, Chip, InputAdornment, MenuItem, Select, Stack, Table, TableBody,
-  TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
+  TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import DownloadIcon from "@mui/icons-material/esm/Download";
@@ -23,7 +23,7 @@ import { useToast } from "../../components/Toast";
 import { useToastMutation } from "../../hooks/useToastMutation";
 import { downloadCsv } from "../../csv";
 import { fmtDate, fmtDateTime, fmtGb, fmtNum, fmtToman } from "../../format";
-import { TABLE_SCROLL_BOUND } from "../../themeTokens";
+import { TableScrollArea, tablePageSx } from "../../components/TablePage";
 import FollowupDialog, { type FollowupDraft } from "./FollowupDialog";
 import ResellerDrawer from "./ResellerDrawer";
 import SegmentMessage from "./SegmentMessage";
@@ -157,7 +157,7 @@ export default function Followups() {
   ]), [summary, counts]);
 
   return (
-    <Box>
+    <Box sx={tablePageSx}>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         هر نمایندهٔ سطح‌یک دقیقاً در یک دسته قرار می‌گیرد — بر اساس وضعیت حسابش، اتصالش به
         ربات و آخرین سرویسی که فروخته است.
@@ -175,8 +175,8 @@ export default function Followups() {
         ))}
       </Box>
 
-      <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} sx={{ mb: 2 }}
-        alignItems={{ md: "center" }}>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} useFlexGap flexWrap={{ md: "wrap" }}
+        sx={{ mb: 2 }} alignItems={{ md: "center" }}>
         <SegmentedTabs value={view} onChange={setView} tabs={VIEWS.map((v) => ({ label: v.label }))} />
         <TextField size="small" value={q} placeholder="جستجوی نماینده…"
           onChange={(e) => setQ(e.target.value)}
@@ -234,8 +234,8 @@ export default function Followups() {
       )}
 
       <DataState isLoading={isLoading} isError={isError} onRetry={refetch}>
-        <Card>
-          <TableContainer sx={{ maxHeight: { xs: "none", sm: TABLE_SCROLL_BOUND } }}>
+        <Card sx={tablePageSx}>
+          <TableScrollArea label="پیگیری نمایندگان">
             <Table size="small" stickyHeader className="resp-table" sx={{ minWidth: { sm: 980 } }}>
               <TableHead>
                 <TableRow>
@@ -342,7 +342,7 @@ export default function Followups() {
                 )}
               </TableBody>
             </Table>
-          </TableContainer>
+          </TableScrollArea>
           <TablePager count={total} page={page} rpp={rpp} onPage={setPage}
             onRpp={(v) => { setRpp(v); setPage(0); }} />
         </Card>

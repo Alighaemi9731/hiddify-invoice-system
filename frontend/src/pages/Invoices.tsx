@@ -1,7 +1,7 @@
 import { useState, useEffect, useDeferredValue } from "react";
 import {
   Autocomplete, Box, Button, Card, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
-  MenuItem, Select, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
+  MenuItem, Select, Stack, Table, TableBody, TableCell, TableHead, TableRow,
   TextField, Typography, Divider, TablePagination, useMediaQuery,
 } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
@@ -42,7 +42,7 @@ import { fmtToman, fmtGb, fmtNum, fmtDate, INVOICE_STATUS_FA } from "../format";
 import { nestedCardBg } from "../theme";
 import RowActionsMenu, { RowActionIcons, RowAction } from "../components/RowActionsMenu";
 import { downloadCsv } from "../csv";
-import { TABLE_SCROLL_BOUND } from "../themeTokens";
+import { TableScrollArea, tablePageSx } from "../components/TablePage";
 import { NumberField } from "../components/NumberField";
 
 const STATUS_COLOR: any = { draft: "default", sent: "info", paid: "success", overdue: "warning", enforced: "error", financial_blocked: "error", registration_blocked: "error", canceled: "default" };
@@ -267,8 +267,9 @@ export default function Invoices() {
   };
 
   return (
-    <Box>
-      <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ mb: 2 }} alignItems="center">
+    <Box sx={tablePageSx}>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={2} useFlexGap flexWrap={{ md: "wrap" }}
+        sx={{ mb: 2 }} alignItems="center">
         {!inResellerMode && <PeriodPicker value={period} onChange={setPeriod} />}
         <Autocomplete
           size="small"
@@ -330,10 +331,12 @@ export default function Invoices() {
         </>}
       </Stack>
 
-      <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ mb: 2 }} alignItems={{ md: "center" }}>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={2} useFlexGap flexWrap={{ md: "wrap" }}
+        sx={{ mb: 2 }} alignItems={{ md: "center" }}>
         {inResellerMode ? (
           <Chip
             color="primary"
+            sx={{ maxWidth: "100%" }}
             onDelete={() => { setResellerFilter(null); setRInput(""); }}
             label={`همهٔ فاکتورهای «${resellerFilter!.name}» — ${fmtNum(totalCount)} فاکتور`}
           />
@@ -365,11 +368,12 @@ export default function Invoices() {
       </Stack>
 
       {(!inResellerMode && tab === 1) ? (
-        <Card>
+        <Card sx={tablePageSx}>
           <Typography variant="body2" color="text.secondary" sx={{ p: 2, pb: 0 }}>
             {fmtNum(zero.length)} نماینده در دورهٔ {period} هیچ فروشی نداشته‌اند.
           </Typography>
-          <Table size="small" className="resp-table">
+          <TableScrollArea label="نمایندگان با فاکتور صفر">
+          <Table size="small" stickyHeader className="resp-table">
             <TableHead>
               <TableRow>
                 <TableCell>نماینده</TableCell><TableCell>پنل</TableCell>
@@ -395,6 +399,7 @@ export default function Invoices() {
               {zero.length === 0 && <TableRow><TableCell colSpan={4} align="center" sx={{ py: 4, color: "text.secondary" }}>همهٔ نماینده‌ها در این دوره فروش داشته‌اند</TableCell></TableRow>}
             </TableBody>
           </Table>
+          </TableScrollArea>
         </Card>
       ) : (
       <>
@@ -413,9 +418,9 @@ export default function Invoices() {
         </Typography>
       )}
 
-      <Card>
+      <Card sx={tablePageSx}>
         {!isMobile ? (
-        <TableContainer sx={{ maxHeight: TABLE_SCROLL_BOUND }}>
+        <TableScrollArea label="فاکتورها">
         <Table size="small" stickyHeader sx={{ minWidth: 980 }}>
           <TableHead>
             <TableRow>
@@ -455,7 +460,7 @@ export default function Invoices() {
             {data.length === 0 && <TableRow><TableCell colSpan={inResellerMode ? 10 : 9} align="center" sx={{ py: 4, color: "text.secondary" }}>{q ? "نتیجه‌ای برای این جستجو یافت نشد" : inResellerMode ? "این نماینده هیچ فاکتوری ندارد" : "برای این دوره فاکتوری وجود ندارد — «صدور فاکتورهای دوره» را انتخاب کنید"}</TableCell></TableRow>}
           </TableBody>
         </Table>
-        </TableContainer>
+        </TableScrollArea>
         ) : (
         // Mobile: the same rows/actions as the table, stacked as cards (resellers pattern).
         <Stack spacing={1.2} sx={{ p: 1.5 }}>

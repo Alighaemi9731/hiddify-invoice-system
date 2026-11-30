@@ -76,9 +76,6 @@ export const statusPillColors = (palette: Palette) => ({
   frozen: palette.mode === "light" ? palette.warning.dark : palette.warning.main,
 });
 
-/** Desktop table scroll bound under the page header (§5-C20, D14-confirmed). */
-export const TABLE_SCROLL_BOUND = "calc(100vh - 300px)";
-
 /** Standard entrance ease — framer tuple + its CSS bezier spelling. */
 export const EASE_ENTRANCE = [0.22, 1, 0.36, 1] as const;
 export const ENTRANCE_BEZIER = "cubic-bezier(.22,1,.36,1)";

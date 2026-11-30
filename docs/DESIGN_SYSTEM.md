@@ -648,8 +648,11 @@ Tooltip `{pct}% پر شده` / «بدون سقف».
 
 ### 3.11 Tables (`src/theme.ts:381-423` + page conventions)
 
-- Container: transparent (glass comes from the wrapping Card); desktop scroll bound
-  `maxHeight: calc(100vh - 300px)` + `stickyHeader` (`src/pages/Invoices.tsx:398-399`).
+- Container: transparent (glass comes from the wrapping Card). Main list pages use
+  `TableScrollArea` (`src/components/TablePage.tsx`), which fills the available height
+  at `md` and up. Its sticky head stays above the scrolling rows and pagination sits
+  below the scroll area. Below `md`, the page scrolls vertically and wide tables scroll
+  horizontally within their container.
 - Head cells: **opaque** blue-tinted surface `#eef4fc`/`#20262f`, text
   `#0064c8`/`#6aadff`, weight 700, size 12.5, letter-spacing .01em, accent underline,
   nowrap (`src/theme.ts:387-403`; opacity rationale in the comment: sticky headers must
@@ -663,7 +666,8 @@ Tooltip `{pct}% پر شده` / «بدون سقف».
 - Pagination: `TablePager` — options `[25, 50, 100]`, Persian labels
   `تعداد در صفحه:` / `{from}–{to} از {count}`, hidden when one page
   (`src/components/TablePager.tsx:20-31`); heavy pages inline the same
-  `TablePagination` (`src/pages/Invoices.tsx:483-492`).
+  `TablePagination` (`src/pages/Invoices.tsx`). Below `sm`, the theme places the
+  page-size control above the range and navigation buttons.
 - Empty rows: full-colspan centered cell, `py: 4`, `text.secondary`, contextual Persian
   copy (`src/pages/Invoices.tsx:435`).
 - **Mobile pattern A — explicit cards** (canonical for action-heavy lists): at
@@ -1101,14 +1105,10 @@ Phase‑2 work-list.
 *Entries C20–C24 were added in v1.1 by the Phase‑2 audit (new deviations not caught in
 Phase 1):*
 
-- **C20 — Table scroll-bound variants** *(added v1.1)*. **RESOLVED `v1.100.7` (DS06, per
-  confirmed D14):** all eight desktop tables consume `TABLE_SCROLL_BOUND =
-  "calc(100vh - 300px)"` from `src/themeTokens.ts` (test-pinned); responsive
-  `{ xs: "none", sm|md: … }` forms kept; `src/pages/Payments.tsx` also switched
-  from `height:` to `maxHeight:` (the −120px max-height change was acknowledged in
-  the sign-off). Original variants: 300 (Invoices), 320 (ResellerTable), 260 ×3
-  (FinancialHistory, Logs ×2), 240 (Sales), 220 (Debts), 180-via-`height:`
-  (Payments).
+- **C20 — Table scroll-bound variants** *(added v1.1)*. `v1.100.7` (DS06) centralized
+  the original fixed offsets. The shared `TableScrollArea` now uses the space left by
+  the actual page controls and enforces a 10rem desktop minimum so short windows can
+  still reach the table and pagination by scrolling the page.
 - **C21 — Dialogs missing the xs-fullscreen convention** *(added v1.1)*. §3.5's
   `fullScreen={useXsFullScreen()}` convention holds in the admin money flows
   (Invoices ×3, Payments, EditReseller, BumpLimits, PayDialog) but **21 dialog roots

@@ -348,7 +348,8 @@ export default function Help() {
 
       <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ mb: 2 }} alignItems="center">
         <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto"
-          sx={{ flexGrow: 1 }} aria-disabled={!!ql}>
+          allowScrollButtonsMobile sx={{ flexGrow: 1, minWidth: 0, width: { xs: "100%", sm: "auto" } }}
+          aria-disabled={!!ql}>
           {GROUPS.map((g) => <Tab key={g.label} label={g.label} />)}
         </Tabs>
         <TextField size="small" placeholder="جستجو در راهنما…" value={q} sx={{ minWidth: { xs: "100%", sm: 220 } }}

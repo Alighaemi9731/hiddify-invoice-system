@@ -207,28 +207,26 @@ export default function AccountBackup() {
   }, [updating]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <Stack spacing={2} sx={{ maxWidth: 720 }}>
+    <Stack spacing={2}>
       <Card>
         <CardContent>
           <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
             <LockResetIcon color="primary" />
             <Typography variant="h6">تغییر نام کاربری و رمز عبور</Typography>
           </Stack>
-          <Stack spacing={2}>
+          <Box sx={{ display: "grid", gap: 2, mb: 2, gridTemplateColumns: { xs: "1fr", lg: "repeat(3, minmax(0, 1fr))" } }}>
             <TextField label="رمز عبور فعلی *" type="password" value={cur}
               onChange={(e) => setCur(e.target.value)} />
             <TextField label="نام کاربری جدید (اختیاری)" value={newUser} inputProps={{ dir: "ltr" }}
               onChange={(e) => setNewUser(e.target.value)} />
             <TextField label="رمز عبور جدید (اختیاری)" type="password" value={newPass}
               onChange={(e) => setNewPass(e.target.value)} />
-            <Box>
-              <Button variant="contained" startIcon={<LockResetIcon />}
-                disabled={!cur || (!newUser && !newPass) || save.isPending}
-                onClick={() => save.mutate()}>
-                ذخیره تغییرات حساب
-              </Button>
-            </Box>
-          </Stack>
+          </Box>
+          <Button variant="contained" startIcon={<LockResetIcon />}
+            disabled={!cur || (!newUser && !newPass) || save.isPending}
+            onClick={() => save.mutate()}>
+            ذخیره تغییرات حساب
+          </Button>
         </CardContent>
       </Card>
 

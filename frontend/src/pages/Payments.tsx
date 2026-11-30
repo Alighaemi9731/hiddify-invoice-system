@@ -1,7 +1,7 @@
 import { useState, useEffect, useDeferredValue } from "react";
 import {
   Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
-  IconButton, InputAdornment, MenuItem, Select, Stack, Table, TableBody, TableCell, TableContainer,
+  IconButton, InputAdornment, MenuItem, Select, Stack, Table, TableBody, TableCell,
   TableHead, TableRow, TextField, Tooltip, Typography, Link, useMediaQuery,
 } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
@@ -29,7 +29,7 @@ import RowActionsMenu, { RowActionIcons, RowAction } from "../components/RowActi
 import { useXsFullScreen } from "../responsive";
 import { downloadCsv } from "../csv";
 import { MONEY_KEYS } from "../queryKeys";
-import { TABLE_SCROLL_BOUND } from "../themeTokens";
+import { TableScrollArea, tablePageSx } from "../components/TablePage";
 
 const COLOR: any = { pending: "warning", confirmed: "success", rejected: "error" };
 
@@ -222,7 +222,7 @@ export default function Payments() {
   ];
 
   return (
-    <Box>
+    <Box sx={tablePageSx}>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mb: 2 }}>
         <Select
           size="small"
@@ -244,12 +244,9 @@ export default function Payments() {
         </Button>
       </Stack>
       <DataState isLoading={isLoading} isError={isError} onRetry={refetch}>
-      <Card sx={{ overflow: "hidden" }}>
+      <Card sx={{ ...tablePageSx, overflow: "hidden" }}>
         {!isMobile ? (
-        // Fixed (viewport-based) height, not maxHeight: the card fills the page even when there
-        // are only a few payments (maxHeight lets it shrink to the rows, leaving a gap below).
-        // Rows sit at the top; the table scrolls INTERNALLY and the page stays put.
-        <TableContainer sx={{ maxHeight: { xs: "none", md: TABLE_SCROLL_BOUND } }}>
+        <TableScrollArea label="پرداخت‌ها">
         <Table size="small" stickyHeader sx={{ minWidth: 1120 }}>
           <TableHead>
             <TableRow>
@@ -283,7 +280,7 @@ export default function Payments() {
             {shown.length === 0 && <TableRow><TableCell colSpan={10} align="center" sx={{ py: 4, color: "text.secondary" }}>{q ? "پرداختی با این جستجو یافت نشد" : "پرداختی ثبت نشده است"}</TableCell></TableRow>}
           </TableBody>
         </Table>
-        </TableContainer>
+        </TableScrollArea>
         ) : (
         // Mobile: the same rows/actions as the table, stacked as cards (resellers pattern).
         <Stack spacing={1.2} sx={{ p: 1.5 }}>

@@ -33,6 +33,7 @@ import {
   updateReseller,
 } from "../../api/client";
 import SegmentedTabs from "../../components/SegmentedTabs";
+import { tablePageSx } from "../../components/TablePage";
 import { useSort } from "../../components/sortable";
 import { useToast } from "../../components/Toast";
 import { useDialogState } from "../../hooks/useDialogState";
@@ -185,7 +186,7 @@ export default function Resellers() {
   );
 
   return (
-    <Box>
+    <Box sx={tablePageSx}>
       <Stack
         direction={{ xs: "column", sm: "row" }}
         alignItems={{ xs: "stretch", sm: "flex-end" }}
@@ -308,7 +309,7 @@ export default function Resellers() {
       {tab === 2 ? (
         <AbsentResellers panelId={panelId} />
       ) : (
-      <Card sx={{ overflow: "hidden" }}>
+      <Card sx={{ ...tablePageSx, overflow: "hidden" }}>
         {loading ? (
           <Stack spacing={1} sx={{ p: 2 }}>
             {[0, 1, 2, 3, 4].map((item) => (

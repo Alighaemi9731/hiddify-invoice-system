@@ -34,6 +34,7 @@ import { getInfo } from "../api/client";
 import ErrorBoundary from "./ErrorBoundary";
 import BottomNav from "./BottomNav";
 import { PageTransition } from "./motion";
+import { desktopSidebarSx, sidebarContentSx, sidebarDrawerSx, sidebarListSx } from "./sidebarStyles";
 import { useResponsiveTableLabels } from "../responsive";
 import {
   CHROME_BLUR,
@@ -42,12 +43,9 @@ import {
   GLOSS_NAV_CHIP,
   GLOSS_NAV_SELECTED,
   SIDEBAR_AMBIENT,
-  SIDEBAR_WIDTH,
   SPRING_BEZIER,
   TIER2_BLUR,
 } from "../themeTokens";
-
-const WIDTH = SIDEBAR_WIDTH;
 
 const NAV = [
   { to: "/", label: "داشبورد", icon: <DashboardIcon />, color: "#0071e3" },
@@ -143,7 +141,7 @@ export default function Layout() {
         }}
       />
 
-      <Box sx={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", height: "100%" }}>
+      <Box component="nav" id="admin-navigation" aria-label="منوی مدیریت" sx={sidebarContentSx}>
         <Toolbar sx={{ py: 2.5 }}>
           <Stack direction="row" alignItems="center" spacing={1.25}>
             <Box
@@ -176,7 +174,7 @@ export default function Layout() {
 
         <Divider />
 
-        <List sx={{ py: 1, flexGrow: 1 }}>
+        <List sx={sidebarListSx}>
           {NAV.map((item) => {
             const selected = loc.pathname === item.to;
             return (
@@ -266,20 +264,10 @@ export default function Layout() {
   };
 
   return (
-    <Box sx={{ display: "flex", minHeight: "100vh" }}>
+    <Box sx={{ display: "flex", minHeight: "100dvh" }}>
       {isDesktop ? (
         <Box
-          component="nav"
-          sx={{
-            width: WIDTH,
-            flexShrink: 0,
-            position: "sticky",
-            top: 0,
-            alignSelf: "flex-start",
-            height: "100vh",
-            overflowY: "auto",
-            ...sidebarGlassSx,
-          }}
+          sx={{ ...desktopSidebarSx, ...sidebarGlassSx }}
         >
           {sidebar}
         </Box>
@@ -290,7 +278,7 @@ export default function Layout() {
           open={open}
           onClose={() => setOpen(false)}
           ModalProps={{ keepMounted: true }}
-          sx={{ "& .MuiDrawer-paper": { width: WIDTH, boxSizing: "border-box" } }}
+          sx={sidebarDrawerSx}
         >
           {sidebar}
         </Drawer>
@@ -302,7 +290,8 @@ export default function Layout() {
           sx={{ borderBottom: "1px solid", borderColor: "divider", pt: "env(safe-area-inset-top)" }}>
           <Toolbar>
             {!isDesktop && (
-              <IconButton edge="start" onClick={() => setOpen(true)} sx={{ ml: 1 }}>
+              <IconButton edge="start" onClick={() => setOpen(true)} sx={{ ml: 1 }}
+                aria-label="باز کردن منو" aria-expanded={open} aria-controls="admin-navigation">
                 <MenuIcon />
               </IconButton>
             )}
@@ -317,14 +306,18 @@ export default function Layout() {
             <Chip
               icon={<PersonOutlineIcon />}
               label={username || "owner"}
+              title={username || "owner"}
               variant="outlined"
               size="small"
-              sx={{ display: { xs: "none", sm: "inline-flex" } }}
+              sx={{ display: { xs: "none", sm: "inline-flex" }, maxWidth: 240 }}
             />
           </Toolbar>
         </AppBar>
 
-        <Box sx={{ p: { xs: 2, md: 3 }, pb: { xs: "calc(76px + env(safe-area-inset-bottom))", md: 3 }, flexGrow: 1 }}>
+        <Box sx={{
+          p: { xs: 2, md: 3 }, pb: { xs: "calc(76px + env(safe-area-inset-bottom))", md: 3 },
+          display: "flex", flexDirection: "column", flexGrow: 1, minWidth: 0,
+        }}>
           <ErrorBoundary>
             <Suspense
               fallback={
@@ -336,7 +329,7 @@ export default function Layout() {
               {/* Not keyed on the pathname: keying forced a full unmount/remount (and a
                   replayed entrance animation + refetch) on every navigation. The entrance
                   plays once per app load; route changes just swap the Outlet content. */}
-              <PageTransition>
+              <PageTransition fill>
                 <Outlet />
               </PageTransition>
             </Suspense>

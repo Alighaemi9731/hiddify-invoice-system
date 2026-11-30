@@ -396,6 +396,24 @@ export function makeTheme(mode: PaletteMode) {
           root: { backgroundColor: "transparent", backgroundImage: "none", boxShadow: "none", border: "none" },
         },
       },
+      MuiTablePagination: {
+        styleOverrides: {
+          toolbar: ({ theme }) => ({
+            [theme.breakpoints.down("sm")]: {
+              display: "grid",
+              gridTemplateColumns: "auto minmax(0, 1fr) auto",
+              gridTemplateAreas: '"label select select" "range range actions"',
+              paddingBlock: theme.spacing(0.5),
+              columnGap: theme.spacing(1),
+              "& .MuiTablePagination-spacer": { display: "none" },
+              "& .MuiTablePagination-selectLabel": { gridArea: "label", margin: 0 },
+              "& .MuiTablePagination-input": { gridArea: "select", justifySelf: "start", margin: 0 },
+              "& .MuiTablePagination-displayedRows": { gridArea: "range", margin: 0 },
+              "& .MuiTablePagination-actions": { gridArea: "actions", margin: 0 },
+            },
+          }),
+        },
+      },
       MuiTableHead: {
         styleOverrides: {
           root: {

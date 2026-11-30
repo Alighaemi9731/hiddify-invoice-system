@@ -5,7 +5,6 @@ import {
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableRow,
   Typography,
@@ -17,7 +16,7 @@ import { Dir, SortTh } from "../../components/sortable";
 import { fmtNum } from "../../format";
 import { ConnectionStatus, EnforcementStatus, ResellerIdentity } from "./ResellerIdentity";
 import { VisibleTreeRow } from "./useResellerTree";
-import { TABLE_SCROLL_BOUND } from "../../themeTokens";
+import { TableScrollArea } from "../../components/TablePage";
 
 function ResellerTableRow({
   reseller,
@@ -114,7 +113,7 @@ export default function ResellerTable({
   canAddSwitch: (reseller: ResellerRow) => ReactNode;
 }) {
   return (
-    <TableContainer sx={{ maxHeight: { xs: "none", md: TABLE_SCROLL_BOUND } }}>
+    <TableScrollArea label="نمایندگان">
       <Table size="small" stickyHeader sx={{ minWidth: 1080 }}>
         <TableHead>
           <TableRow>
@@ -160,6 +159,6 @@ export default function ResellerTable({
           )}
         </TableBody>
       </Table>
-    </TableContainer>
+    </TableScrollArea>
   );
 }

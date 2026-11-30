@@ -29,17 +29,15 @@ import {
   GLOSS_NAV_CHIP,
   GLOSS_NAV_SELECTED,
   SIDEBAR_AMBIENT,
-  SIDEBAR_WIDTH,
   SPRING_BEZIER,
   TIER2_BLUR,
 } from "../themeTokens";
 import ErrorBoundary from "../components/ErrorBoundary";
 import { PageTransition } from "../components/motion";
+import { desktopSidebarSx, sidebarContentSx, sidebarDrawerSx, sidebarListSx } from "../components/sidebarStyles";
 import NotificationsBell from "./NotificationsBell";
 import { useQuery } from "@tanstack/react-query";
 import { listStorefronts, storefrontQueryKeys } from "./storefront/api";
-
-const WIDTH = SIDEBAR_WIDTH;
 
 const NAV = [
   { to: "/portal", label: "داشبورد", icon: <DashboardIcon />, color: "#0071e3" },
@@ -122,7 +120,7 @@ export default function PortalLayout() {
           zIndex: 0,
         }}
       />
-      <Box sx={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", height: "100%" }}>
+      <Box component="nav" id="portal-navigation" aria-label="منوی نمایندگان" sx={sidebarContentSx}>
         <Toolbar sx={{ py: 2.5 }}>
           <Stack direction="row" alignItems="center" spacing={1.25}>
             <Box
@@ -148,7 +146,7 @@ export default function PortalLayout() {
 
         <Divider />
 
-        <List sx={{ py: 1, flexGrow: 1 }}>
+        <List sx={sidebarListSx}>
           {visibleNav.map((item) => {
             const selected = isSelected(item.to);
             return (
@@ -212,14 +210,10 @@ export default function PortalLayout() {
   };
 
   return (
-    <Box sx={{ display: "flex", minHeight: "100vh" }}>
+    <Box sx={{ display: "flex", minHeight: "100dvh" }}>
       {isDesktop ? (
         <Box
-          component="nav"
-          sx={{
-            width: WIDTH, flexShrink: 0, position: "sticky", top: 0,
-            alignSelf: "flex-start", height: "100vh", overflowY: "auto", ...sidebarGlassSx,
-          }}
+          sx={{ ...desktopSidebarSx, ...sidebarGlassSx }}
         >
           {sidebar}
         </Box>
@@ -230,7 +224,7 @@ export default function PortalLayout() {
           open={open}
           onClose={() => setOpen(false)}
           ModalProps={{ keepMounted: true }}
-          sx={{ "& .MuiDrawer-paper": { width: WIDTH, boxSizing: "border-box" } }}
+          sx={sidebarDrawerSx}
         >
           {sidebar}
         </Drawer>
@@ -241,11 +235,12 @@ export default function PortalLayout() {
           sx={{ borderBottom: "1px solid", borderColor: "divider", pt: "env(safe-area-inset-top)" }}>
           <Toolbar>
             {!isDesktop && (
-              <IconButton edge="start" onClick={() => setOpen(true)} sx={{ ml: 1 }} aria-label="باز کردن منو">
+              <IconButton edge="start" onClick={() => setOpen(true)} sx={{ ml: 1 }}
+                aria-label="باز کردن منو" aria-expanded={open} aria-controls="portal-navigation">
                 <MenuIcon />
               </IconButton>
             )}
-            <Typography variant="h6" sx={{ flexGrow: 1, fontWeight: 800 }}>
+            <Typography variant="h6" noWrap sx={{ flexGrow: 1, fontWeight: 800, minWidth: 0 }}>
               {visibleNav.find((item) => isSelected(item.to))?.label || ""}
             </Typography>
             <NotificationsBell />
@@ -254,7 +249,8 @@ export default function PortalLayout() {
                 {mode === "dark" ? <LightModeIcon /> : <DarkModeIcon />}
               </IconButton>
             </Tooltip>
-            <Chip icon={<PersonOutlineIcon />} label={title} variant="outlined" size="small" />
+            <Chip icon={<PersonOutlineIcon />} label={title} title={title} variant="outlined" size="small"
+              sx={{ maxWidth: { xs: 88, sm: 240 } }} />
           </Toolbar>
         </AppBar>
 

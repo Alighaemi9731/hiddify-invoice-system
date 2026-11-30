@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Box, Card, Chip, Stack, Table, TableBody, TableCell, TableContainer, TableHead,
+  Box, Card, Chip, Stack, Table, TableBody, TableCell, TableHead,
   TableRow, TableSortLabel, Typography,
 } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
@@ -10,7 +10,7 @@ import PeriodPicker from "../components/PeriodPicker";
 import { TablePager } from "../components/TablePager";
 import { fmtToman, fmtGb, fmtNum, INVOICE_STATUS_FA } from "../format";
 import { DataState } from "../components/DataState";
-import { TABLE_SCROLL_BOUND } from "../themeTokens";
+import { TableScrollArea, tablePageSx } from "../components/TablePage";
 
 const STATUS_COLOR: any = { draft: "default", sent: "info", paid: "success", overdue: "warning", enforced: "error", canceled: "default" };
 
@@ -39,7 +39,7 @@ export default function Sales() {
   );
 
   return (
-    <Box>
+    <Box sx={tablePageSx}>
       <Stack direction="row" spacing={2} sx={{ mb: 2, flexWrap: "wrap", rowGap: 1 }} alignItems="center">
         <PeriodPicker value={period} onChange={setPeriod} />
         <Box sx={{ flexGrow: 1 }} />
@@ -48,8 +48,8 @@ export default function Sales() {
         </Typography>
       </Stack>
       <DataState isLoading={isLoading} isError={isError} onRetry={refetch}>
-      <Card>
-        <TableContainer sx={{ maxHeight: { xs: "none", sm: TABLE_SCROLL_BOUND } }}>
+      <Card sx={tablePageSx}>
+        <TableScrollArea label="فروش نمایندگان">
         <Table size="small" stickyHeader className="resp-table" sx={{ minWidth: { sm: 640 } }}>
           <TableHead>
             <TableRow>
@@ -70,10 +70,10 @@ export default function Sales() {
                 <TableCell><Chip size="small" color={STATUS_COLOR[r.status]} label={INVOICE_STATUS_FA[r.status]} /></TableCell>
               </TableRow>
             ))}
-            {data.length === 0 && <TableRow><TableCell colSpan={6} align="center" sx={{ py: 4, color: "text.secondary" }}>برای این دوره فروشی ثبت نشده است</TableCell></TableRow>}
+            {data.length === 0 && <TableRow><TableCell colSpan={5} align="center" sx={{ py: 4, color: "text.secondary" }}>برای این دوره فروشی ثبت نشده است</TableCell></TableRow>}
           </TableBody>
         </Table>
-        </TableContainer>
+        </TableScrollArea>
         <TablePager count={data.length} page={page} rpp={rpp} onPage={setPage}
           onRpp={(v) => { setRpp(v); setPage(0); }} />
       </Card>
