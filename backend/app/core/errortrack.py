@@ -1,11 +1,10 @@
 """Lightweight in-app error tracking (no external service).
 
-A ``logging.Handler`` (level >= ERROR) installed on the root logger of BOTH processes
-(backend ``app/main.py`` and bot ``app/bot/run.py``). Every ERROR/exception record is
+A ``logging.Handler`` (level >= ERROR) installed on the root logger of the backend, scheduler and bot processes. Every ERROR/exception record is
 fingerprinted and appended as one JSON line to a small per-process rotating file under
 ``data/logs/`` on the shared ``app_data`` volume:
 
-    errors-backend.jsonl / errors-bot.jsonl
+    errors-backend.jsonl / errors-scheduler.jsonl / errors-bot.jsonl
 
 Per-process files mean the two containers never contend on rotation. Read side:
 ``summary(since)`` aggregates both files (counts + top fingerprints) for ``/health``
@@ -28,7 +27,7 @@ from pathlib import Path
 LOG_DIR = Path("data/logs")
 _MAX_BYTES = 2 * 1024 * 1024
 _BACKUPS = 3
-_PROCS = ("backend", "bot")
+_PROCS = ("backend", "scheduler", "bot")
 _CACHE_TTL = 60.0  # /health is polled every ~10s; re-scan the files at most once a minute
 
 _lock = threading.Lock()

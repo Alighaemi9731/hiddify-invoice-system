@@ -85,6 +85,7 @@ def test_enforcement_processes_multiple_panels_in_one_tick(tmp_path, monkeypatch
 
     async def body(s):
         await settings_service.set_value(s, "enforcement_enabled", True)
+        await settings_service.set_value(s, "enforcement_admin_lockout_enabled", False)
         # Keep panel concurrency at 1 for SQLite stability — still proves both panels are
         # handled in ONE call (the old worker processed a single global action per tick).
         await settings_service.set_value(s, "enforcement_panel_concurrency", 1)

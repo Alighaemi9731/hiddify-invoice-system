@@ -9,10 +9,13 @@ makes no panel writes. Set it True to perform live writes (needs panel admin API
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
+import random
 from copy import deepcopy
 
-from sqlalchemy import case, func, select, text
+import httpx
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy import delete as _sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
@@ -36,6 +39,7 @@ from app.services.invoice_engine import build_children_map, collect_descendants
 from app.services.panel_client.admin_api import (
     AdminApiClient,
     PanelAuthError,
+    PanelOperationError,
     UserIdentity,
 )
 from app.services.periods import today as tehran_today
@@ -98,7 +102,7 @@ async def _admin_is_gone(client: AdminApiClient, panel, admin_uuid: str) -> bool
     Unknown (timeout, 5xx, rejected key) is deliberately not "gone": cancelling a suspension
     because a panel blinked would hand a debtor a free pass. See `AdminApiClient.admin_exists`.
     """
-    return await client.admin_exists(panel, admin_uuid) is False
+    return await client.admin_exists(panel, admin_uuid, api_key=getattr(panel, "owner_uuid", None)) is False
 
 
 async def _close_as_obsolete(
@@ -150,11 +154,9 @@ async def _abort_if_admin_gone(
 async def _get_admin_limits_safe(
     client: AdminApiClient, panel, admin: Reseller
 ) -> tuple[int | None, int | None]:
-    """Read an admin's current limits from the panel. Returns (None, None) on any error."""
+    """Use the panel owner to read the exact recovery baseline."""
     try:
-        return await client.get_admin_limits(
-            panel, admin.admin_uuid, api_key=admin.parent_admin_uuid
-        )
+        return await client.get_admin_limits(panel, admin.admin_uuid, api_key=getattr(panel, "owner_uuid", None))
     except Exception:  # noqa: BLE001
         return None, None
 
@@ -174,96 +176,109 @@ async def _set_admin_limits(
     await client.set_admin_limits(panel, admin.admin_uuid, mu, mau)
 
 
-async def _apply_admin_passwords(
-    session: AsyncSession, panel, admins: list[Reseller], password: str  # noqa: ANN001
-) -> dict:
-    """Best-effort: set the Flask-Admin login password of each admin in `admins` (via the panel's
-    own edit form — Hiddify's REST API has no password field). NEVER touches the panel owner /
-    super-admin (that would lock the operator + our API out). Never raises: a per-admin failure is
-    logged and counted; restore saves individual failures for bounded retries.
+def _operation_error(exc: Exception) -> tuple[str, bool]:
+    if isinstance(exc, PanelOperationError):
+        return str(exc), exc.retryable
+    if isinstance(exc, PanelAuthError):
+        return "panel_authentication_failed", False
+    if isinstance(exc, httpx.TransportError):
+        return type(exc).__name__, True
+    return type(exc).__name__, True
 
-    Setting a non-empty password revokes the admin's UUID-link login (Hiddify refuses UUID auth once
-    `password != ""`), which stops a suspended debtor re-enabling their own users.
-    Clearing it restores direct UUID-link login."""
+
+async def _apply_admin_passwords(
+    session: AsyncSession, panel, admins: list[Reseller], password: str,  # noqa: ANN001
+    *, action: EnforcementAction | None = None, locking: bool = False,
+) -> dict:
     client = AdminApiClient()
-    owner_uuid = (getattr(panel, "owner_uuid", "") or "").lower()
-    api_owner = (getattr(panel, "admin_api_key", "") or "").lower()
-    out: dict = {"ok": 0, "failed": 0, "failed_names": [], "ok_uuids": [], "failed_uuids": []}
+    protected = {
+        (getattr(panel, attr, "") or "").lower() for attr in ("owner_uuid", "admin_api_key")
+    }
+    out: dict = {
+        "ok": 0, "failed": 0, "ok_uuids": [], "failed_uuids": [],
+        "missing_uuids": [], "unchanged_uuids": [], "failures": {},
+    }
+    snapshot = action.snapshot if action is not None else None
+    intent = _progress(snapshot).setdefault("password_lock_intent", []) if locking else []
     seen: set[str] = set()
+
+    async def apply(admin: Reseller):
+        uid = admin.admin_uuid
+        if not locking or action is None:
+            return await client.set_admin_password(panel, uid, password)
+
+        async def record_intent() -> None:
+            if await _current_action_status(session, action.id) == EnforcementActionStatus.reverted:
+                raise _RevertedMidFlight
+            intent.append(uid)
+            flag_modified(action, "snapshot")
+            await session.commit()
+
+        return await client.set_admin_password(
+            panel, uid, password, before_lock_write=record_intent, lock_write_started=uid in intent,
+        )
+
     for admin in admins:
-        uuid_l = (admin.admin_uuid or "").lower()
-        if not uuid_l or uuid_l in seen:
+        uid = admin.admin_uuid
+        key = (uid or "").lower()
+        if not key or key in seen or key in protected or admin.is_owner or getattr(admin, "mode", "") == "super_admin":
             continue
-        seen.add(uuid_l)
-        if admin.is_owner or uuid_l in (owner_uuid, api_owner):
-            continue  # never lock the panel owner / our own API identity
+        seen.add(key)
         try:
-            await client.set_admin_password(panel, admin.admin_uuid, password)
-            out["ok"] += 1
-            out["ok_uuids"].append(admin.admin_uuid)
-        except Exception:  # noqa: BLE001 — best-effort; the panel form may be unreachable/changed
-            log.warning("set_admin_password failed for admin %s", admin.admin_uuid, exc_info=True)
+            result = await apply(admin)
+        except _RevertedMidFlight:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            code, retryable = _operation_error(exc)
             out["failed"] += 1
-            out["failed_names"].append(admin.name or admin.admin_uuid)
-            out["failed_uuids"].append(admin.admin_uuid)
+            out["failed_uuids"].append(uid)
+            out["failures"][uid] = (code, retryable)
+        else:
+            if result == "missing":
+                out["missing_uuids"].append(uid)
+            elif result == "unchanged":
+                out["unchanged_uuids"].append(uid)
+            else:
+                out["ok"] += 1
+                out["ok_uuids"].append(uid)
     return out
 
 
-async def _notify_lockout_failures(
-    session: AsyncSession, reseller: Reseller, result: dict, *, locking: bool
-) -> None:
-    """Tell the owner which admins kept their panel login. A silent log line is not enough here: the
-    whole point of the lockout is that a suspended reseller CANNOT get back into their panel, so a
-    partial failure means the suspension looks complete while the debtor can still walk in and
-    bulk-enable their users. Best-effort; never raises into the worker."""
-    if not result.get("failed"):
-        return
-    try:
-        from app.services import owner_notify
-
-        who = owner_notify.user_link(reseller)
-        names = "، ".join(str(n) for n in (result.get("failed_names") or [])[:10])
-        if locking:
-            text = (
-                f"⚠️ قفلِ ورودِ پنل برای {result['failed']} ادمین از زیرمجموعهٔ {who} انجام نشد.\n"
-                f"ادمین‌ها: {names}\n"
-                "این ادمین‌ها هنوز می‌توانند وارد پنل هیدیفای شوند و کاربران خود را دوباره فعال "
-                "کنند. لطفاً رمزشان را دستی تغییر دهید."
-            )
-        else:
-            text = (
-                f"⚠️ بازگرداندنِ رمزِ ورودِ پنل برای {result['failed']} ادمین از زیرمجموعهٔ {who} "
-                f"انجام نشد.\nادمین‌ها: {names}\n"
-                "این ادمین‌ها هنوز با رمزِ دورهٔ مسدودی قفل‌اند و نمی‌توانند وارد پنل شوند؛ "
-                "لطفاً رمزشان را دستی تنظیم کنید."
-            )
-        await owner_notify.notify_owner(session, text, html=True)
-    except Exception:  # noqa: BLE001
-        log.warning("lockout failure notification failed", exc_info=True)
-
-
-async def _notify_zero_capture(
-    session: AsyncSession, reseller: Reseller, admin_uuids: list[str]
-) -> None:
-    """Tell the owner that an admin's real limits could not be captured (already 0/0, no snapshot),
-    so a later restore has nothing to hand back and the value must be set manually."""
-    if not admin_uuids:
-        return
-    try:
-        from app.services import owner_notify
-
-        who = owner_notify.user_link(reseller)
-        await owner_notify.notify_owner(
-            session,
-            f"⚠️ هنگام مسدودسازی {who}، سقفِ واقعیِ {len(admin_uuids)} ادمین قابل ثبت نبود: روی پنل "
-            "از قبل صفر بود و هیچ نسخهٔ پشتیبانی هم موجود نیست.\n"
-            "برای جلوگیری از بازگرداندنِ اشتباهِ «صفر»، مقدار صفر ذخیره نشد؛ یعنی هنگام رفعِ مسدودی "
-            "سقفِ این ادمین‌ها باید دستی تنظیم شود.\n"
-            f"شناسه‌ها: {'، '.join(admin_uuids[:10])}",
-            html=True,
-        )
-    except Exception:  # noqa: BLE001
-        log.warning("zero-capture notification failed", exc_info=True)
+async def _process_password_phase(
+    session: AsyncSession, action: EnforcementAction, panel, targets: list[Reseller],  # noqa: ANN001
+    password: str, *, locking: bool,
+) -> tuple[bool, bool]:
+    """Return whether any targets are retryable or terminal, respectively."""
+    progress = _progress(action.snapshot)
+    done = set(progress.get("password_admins_done") or [])
+    missing = set(progress.get("password_admins_missing") or [])
+    unchanged = set(progress.get("password_admins_unchanged") or [])
+    errors = dict(progress.get("password_errors") or {})
+    attempts = dict(progress.get("password_admin_attempts") or {})
+    stop = set(progress.get("password_terminal") or [])
+    targets = [a for a in targets if a.admin_uuid not in done | missing | unchanged | stop]
+    result = await _apply_admin_passwords(session, panel, targets, password, action=action, locking=locking)
+    done.update(result.get("ok_uuids") or [])
+    missing.update(result.get("missing_uuids") or [])
+    unchanged.update(result.get("unchanged_uuids") or [])
+    for uid in done | missing | unchanged:
+        errors.pop(uid, None)
+    for uid in result.get("failed_uuids") or []:
+        code, retryable = result.get("failures", {}).get(uid, ("password_unverified", True))
+        attempts[uid] = attempts.get(uid, 0) + 1
+        errors[uid] = code
+        if not retryable or attempts[uid] >= _MAX_RETRIES:
+            stop.add(uid)
+        target_id = next(a.id for a in targets if a.admin_uuid == uid)
+        log.warning("enforcement attempt action=%s panel=%s phase=%s target=%s code=%s attempt=%s",
+                    action.id, panel.id, "lock" if locking else "unlock", target_id, code, attempts[uid])
+    progress.update(
+        password_admins_done=sorted(done), password_admins_missing=sorted(missing),
+        password_admins_unchanged=sorted(unchanged), password_errors=errors,
+        password_admin_attempts=attempts, password_terminal=sorted(stop),
+        password_admins_failed=sorted(errors),
+    )
+    return bool(errors.keys() - stop), bool(stop)
 
 
 async def _lockout_config(session: AsyncSession) -> tuple[bool, str, str]:
@@ -477,33 +492,43 @@ def _applied_users(action: EnforcementAction) -> dict[str, str]:
 
 async def _independently_restricted(
     session: AsyncSession, reseller: Reseller, descendants: list[Reseller]
-) -> set[str]:
-    """Descendant admin_uuids whose restriction comes from their OWN action, not this cascade.
+) -> dict[str, EnforcementAction]:
+    """Remaining restrictions by affected admin, including each independent action's subtree."""
+    roots = {d.id: d for d in descendants if d.id != reseller.id}
+    if not roots:
+        return {}
+    actions = (await session.execute(
+        select(EnforcementAction).where(
+            EnforcementAction.reseller_id.in_(roots),
+            EnforcementAction.action.in_([EnforcementActionType.disable_users, EnforcementActionType.freeze]),
+            EnforcementAction.dry_run.is_(False),
+            EnforcementAction.status.in_(list(_LIVE_ACTION_STATUSES)),
+        ).order_by(EnforcementAction.id.desc())
+    )).scalars()
+    children = build_children_map(descendants)
+    restrictions: dict[str, EnforcementAction] = {}
+    for action in actions:
+        root = roots[action.reseller_id]
+        if (root.enforcement_state == EnforcementState.active
+                and action.status != EnforcementActionStatus.partial):
+            continue
+        if _is_reassert(action):
+            continue
+        for node in collect_descendants(root, children):
+            existing = restrictions.get(node.admin_uuid)
+            if existing is None or (
+                existing.action == EnforcementActionType.freeze
+                and action.action == EnforcementActionType.disable_users
+            ):
+                restrictions[node.admin_uuid] = action
+    return restrictions
 
-    A descendant suspended as part of an ancestor's subtree owns no action of its own — the work
-    lives on the ancestor's row — so only descendants that hold a live (non-reverted) suspend/freeze
-    action are treated as independently restricted and left alone by the ancestor's restore."""
-    candidates = [
-        d for d in descendants
-        if d.id != reseller.id and d.enforcement_state != EnforcementState.active
-    ]
-    if not candidates:
-        return set()
-    owners = set(
-        (
-            await session.execute(
-                select(EnforcementAction.reseller_id).where(
-                    EnforcementAction.reseller_id.in_([d.id for d in candidates]),
-                    EnforcementAction.action.in_(
-                        [EnforcementActionType.disable_users, EnforcementActionType.freeze]
-                    ),
-                    EnforcementAction.dry_run.is_(False),
-                    EnforcementAction.status.in_(list(_LIVE_ACTION_STATUSES)),
-                )
-            )
-        ).scalars().all()
-    )
-    return {d.admin_uuid for d in candidates if d.id in owners}
+
+def _freeze_active_limit(action: EnforcementAction, uid: str) -> int | None:
+    snap = action.snapshot or {}
+    progress = snap.get("progress") or {}
+    baseline = (progress.get("captured_limits") or {}).get(uid) or (snap.get("limits") or {}).get(uid) or {}
+    return baseline.get("max_active_users")
 
 
 async def _enforced_ancestor(session: AsyncSession, reseller: Reseller) -> Reseller | None:
@@ -615,8 +640,11 @@ async def _merge_into_pending_restore(session: AsyncSession, action_id: int) -> 
         set(src_progress.get("users_done") or []) - set(src_progress.get("users_missing") or [])
     )
     captured = dict(src_progress.get("captured_limits") or src_snapshot.get("limits") or {})
-    applied_admins = {u for u in (src_progress.get("admins_done") or []) if u in captured}
-    if not applied_users and not applied_admins:
+    applied_admins = (set(src_progress.get("admins_done") or []) | set(
+        src_progress.get("admin_limits_intended") or []
+    )) & captured.keys()
+    password_targets = set(src_progress.get("password_lock_intent") or [])
+    if not applied_users and not applied_admins and not password_targets:
         return  # nothing was applied — nothing to undo
 
     candidates = (
@@ -656,6 +684,7 @@ async def _merge_into_pending_restore(session: AsyncSession, action_id: int) -> 
             snapshot={
                 "limits": limits, "admins": admins, "users": users,
                 "source_action_id": action.id,
+                "password_targets": sorted(password_targets),
                 "require_no_due": False, "reason": "reverted-mid-flight",
                 "progress": {
                     "phase": "limits",
@@ -722,6 +751,7 @@ async def _run_user_chunks(
     user_attempts: dict[str, int],
     enable: bool,
     chunk_size: int,
+    blocked_owners: set[str] | None = None,
 ) -> tuple[int, bool]:
     """Disable or enable all remaining users in a loop, committing after each chunk.
 
@@ -729,9 +759,14 @@ async def _run_user_chunks(
     next worker tick resumes from exactly where this one stopped — never repeating
     a chunk that already succeeded.
     """
-    remaining = [u for u in users_map if u not in done_users and u not in missing_users]
+    stopped = set(progress.get("user_terminal") or [])
+    blocked = {u.lower() for u in (blocked_owners or set())}
+    remaining = [u for u in users_map if u not in done_users | missing_users | stopped]
     if not remaining:
-        return 0, False
+        if stopped:
+            action.status = EnforcementActionStatus.failed
+            await session.commit()
+        return 0, bool(stopped)
 
     # Snapshot rows for all targets up front: they hold the cached numeric id (panel_user_id) and
     # we flip their `enable` flag after a successful chunk.
@@ -770,12 +805,12 @@ async def _run_user_chunks(
     if to_lookup:
         sem = asyncio.Semaphore(_ID_LOOKUP_CONCURRENCY)
 
-        async def _resolve(uuid: str) -> tuple[str, UserIdentity | None, str | None]:
+        async def _resolve(uuid: str) -> tuple[str, UserIdentity | None, tuple[str, bool] | None]:
             async with sem:
                 try:
                     return uuid, await client.get_user_identity(panel, uuid), None
                 except Exception as exc:  # noqa: BLE001 — a single user's lookup failed
-                    return uuid, None, str(exc)[:300]
+                    return uuid, None, _operation_error(exc)
 
         # The action's user→owner map was frozen when it was queued; the panel is the live truth.
         # A user whose owner has moved OUTSIDE this action's subtree is no longer ours to touch —
@@ -792,14 +827,15 @@ async def _run_user_chunks(
         for uuid, identity, err in await asyncio.gather(*[_resolve(u) for u in to_lookup]):
             if err is not None:
                 user_attempts[uuid] = user_attempts.get(uuid, 0) + 1
-                failed_users[uuid] = err
-                action.error = f"user id lookup failed (will retry): {err}"
-                if user_attempts[uuid] >= _MAX_RETRIES:
-                    # Give up on this one user (skip) so it can't block the batch forever.
-                    missing_users.add(uuid)
-                    done_users.add(uuid)
+                code, retryable = err
+                failed_users[uuid] = code
+                action.error = f"user id lookup failed: {code}"
+                if not retryable or user_attempts[uuid] >= _MAX_RETRIES:
+                    stopped.add(uuid)
                 else:
                     lookup_failed = True
+                log.warning("enforcement attempt action=%s panel=%s phase=user_lookup code=%s attempt=%s",
+                            action.id, panel.id, code, user_attempts[uuid])
                 continue
             failed_users.pop(uuid, None)
             if identity is None or identity.panel_user_id is None:
@@ -817,6 +853,12 @@ async def _run_user_chunks(
                     "action's subtree", action.id, uuid, live_owner,
                 )
                 continue
+            if (live_owner or users_map.get(uuid) or "").lower() in blocked:
+                done_users.add(uuid)
+                skipped = progress.setdefault("users_policy_skipped", [])
+                if uuid not in skipped:
+                    skipped.append(uuid)
+                continue
             if live_owner and live_owner != users_map.get(uuid):
                 users_map[uuid] = live_owner       # moved within the subtree → follow it
             panel_user_ids[uuid] = identity.panel_user_id
@@ -828,6 +870,7 @@ async def _run_user_chunks(
         progress["users_missing"] = sorted(missing_users)
         progress["users_failed"] = failed_users
         progress["user_attempts"] = user_attempts
+        progress["user_terminal"] = sorted(stopped)
         action.snapshot = snapshot
         flag_modified(action, "snapshot")
         await session.commit()
@@ -885,29 +928,22 @@ async def _run_user_chunks(
                 progress["users_done"] = sorted(done_users)
                 progress["users_missing"] = sorted(missing_users)
                 progress["users_failed"] = failed_users
-                action.affected_count = len(done_users - missing_users)
+                action.affected_count = len(done_users - missing_users - set(progress.get("users_policy_skipped") or []))
                 action.snapshot = snapshot
                 flag_modified(action, "snapshot")
                 await session.commit()
-                remaining = [u for u in remaining if u not in done_users]
+                remaining = [u for u in remaining if u not in chunk]
                 continue
+            code, retryable = _operation_error(exc)
             for uuid in chunk:
                 user_attempts[uuid] = user_attempts.get(uuid, 0) + 1
-                failed_users[uuid] = str(exc)[:300]
-            if any(user_attempts[uuid] >= _MAX_RETRIES for uuid in chunk):
-                action.status = EnforcementActionStatus.failed
-                action.error = f"bulk {verb} failed: {str(exc)[:900]}"
-            else:
-                action.error = f"bulk {verb} failed (will retry): {str(exc)[:600]}"
-            progress["users_done"] = sorted(done_users)
-            progress["users_missing"] = sorted(missing_users)
-            progress["users_failed"] = failed_users
-            progress["user_attempts"] = user_attempts
-            action.affected_count = len(done_users - missing_users)
-            action.snapshot = snapshot
-            flag_modified(action, "snapshot")
-            await session.commit()
-            return total_patched, True
+                failed_users[uuid] = code
+                if not retryable or user_attempts[uuid] >= _MAX_RETRIES:
+                    stopped.add(uuid)
+            action.error = f"bulk {verb} failed: {code}"
+            progress["user_terminal"] = sorted(stopped)
+            log.warning("enforcement attempt action=%s panel=%s phase=%s count=%s code=%s attempt=%s",
+                        action.id, panel.id, verb, len(chunk), code, max(user_attempts[u] for u in chunk))
 
         # Commit after each successful chunk — a restart resumes from here rather than
         # re-disabling/re-enabling users that already succeeded.
@@ -915,11 +951,11 @@ async def _run_user_chunks(
         progress["users_missing"] = sorted(missing_users)
         progress["users_failed"] = failed_users
         progress["user_attempts"] = user_attempts
-        action.affected_count = len(done_users - missing_users)
+        action.affected_count = len(done_users - missing_users - set(progress.get("users_policy_skipped") or []))
         action.snapshot = snapshot
         flag_modified(action, "snapshot")
         await session.commit()
-        remaining = [u for u in remaining if u not in done_users]
+        remaining = [u for u in remaining if u not in chunk]
 
         # A payment can land while chunks are flying: queue_restore (another session) flips a
         # SUSPEND action to `reverted`. Notice it before the next panel write — a reverted
@@ -930,9 +966,13 @@ async def _run_user_chunks(
             if current == EnforcementActionStatus.reverted:
                 raise _RevertedMidFlight
 
-    # `lookup_failed` (a transient per-user id lookup error, not yet retry-exhausted) keeps the
-    # action partial so the unresolved users are retried next tick.
-    return total_patched, lookup_failed
+    if failed_users:
+        if action.error is None:
+            action.error = next(iter(failed_users.values()))
+        if failed_users.keys() <= stopped:
+            action.status = EnforcementActionStatus.failed
+        await session.commit()
+    return total_patched, lookup_failed or bool(failed_users)
 
 
 async def _verify_user_states(
@@ -1011,146 +1051,131 @@ async def _run_admin_limits(
     is_suspend: bool,
     parallelism: int,
     freeze: bool = False,
+    independent: dict[str, EnforcementAction] | None = None,
 ) -> tuple[int, bool]:
-    """Patch all remaining admin limits in parallel (bounded by parallelism).
-
-    For suspend: captures real current limits then zeros them (both, unless `freeze`).
-    For freeze (a kind of suspend): zeros ONLY max_users and keeps max_active_users, so existing
-    users stay online while new-user creation is blocked.
-    For restore: reads saved limits from snapshot then restores them.
-    Returns (admins_patched, had_error). Commits progress on any error so the next
-    tick retries only the failed admins.
-    """
-    remaining = [u for u in admin_order if u not in done_admins]
+    """Durably save the exact recovery values before any quota write."""
+    independent = independent or {}
+    stopped = set(progress.get("admin_terminal") or [])
+    remaining = [u for u in admin_order if u not in done_admins | stopped]
     if not remaining:
-        return 0, False
+        return 0, bool(failed_admins)
+    sem = asyncio.Semaphore(max(1, parallelism))
+    intended = set(progress.get("admin_limits_intended") or [])
+    provenance = progress.setdefault("admin_limit_sources", {})
+    preflight: dict[str, tuple[str, bool]] = {}
 
-    # Suspend/freeze only: abort before the parallel writes if the action was reverted by a
-    # concurrent payment/defer (see _RevertedMidFlight). A restore never self-aborts.
+    async def capture(uid: str) -> tuple[str, int | None, int | None]:
+        async with sem:
+            mu, mau = await _get_admin_limits_safe(client, panel, by_uuid[uid])
+            return uid, mu, mau
+
     if is_suspend:
-        current = await _current_action_status(session, action.id)
-        if current == EnforcementActionStatus.reverted:
+        if await _current_action_status(session, action.id) == EnforcementActionStatus.reverted:
+            raise _RevertedMidFlight
+        uncaptured = [u for u in remaining if u in by_uuid and u not in intended]
+        for uid, mu, mau in await asyncio.gather(*(capture(u) for u in uncaptured)):
+            admin = by_uuid[uid]
+            restriction = independent.get(uid)
+            if mu is None or mau is None:
+                preflight[uid] = ("current_admin_limits_unconfirmed", True)
+                continue
+            if restriction and restriction.action == EnforcementActionType.freeze:
+                # A child's own freeze persists across restoration of its parent.
+                provenance[uid] = "live_frozen"
+            elif admin.enforcement_state == EnforcementState.frozen and not freeze and (
+                admin.max_users_snapshot is not None and admin.max_active_users_snapshot is not None
+            ):
+                # This action supersedes a freeze of its own root.
+                mu, mau = admin.max_users_snapshot, admin.max_active_users_snapshot
+                provenance[uid] = "pre_freeze_snapshot"
+            elif mu == mau == 0 and uid not in captured_limits:
+                if (admin.max_users_snapshot is None or admin.max_active_users_snapshot is None
+                        or admin.max_users_snapshot == admin.max_active_users_snapshot == 0):
+                    preflight[uid] = (_ZERO_CAPTURE, False)
+                    continue
+                mu, mau = admin.max_users_snapshot, admin.max_active_users_snapshot
+                provenance[uid] = "recovery_snapshot"
+            else:
+                provenance[uid] = "live"
+            captured_limits[uid] = {"max_users": mu, "max_active_users": mau}
+            intended.add(uid)
+        progress["admin_limits_intended"] = sorted(intended)
+        progress["captured_limits"] = captured_limits
+        action.snapshot = snapshot
+        flag_modified(action, "snapshot")
+        await session.commit()
+        if await _current_action_status(session, action.id) == EnforcementActionStatus.reverted:
             raise _RevertedMidFlight
 
-    sem = asyncio.Semaphore(max(1, parallelism))
-
-    async def _patch_one(admin_uuid: str) -> tuple[str, str | None, dict | None]:
-        """Returns (uuid, error_or_None, limits_dict_or_None)."""
+    async def patch_one(uid: str) -> tuple[str, str | None, bool]:
         async with sem:
-            admin = by_uuid.get(admin_uuid)
+            admin = by_uuid.get(uid)
             if admin is None:
-                return admin_uuid, "__missing__", None
-
+                return uid, "__missing__", False
+            if uid in preflight:
+                return uid, *preflight[uid]
+            lim = captured_limits.get(uid) or {}
+            mu = lim.get("max_users", admin.max_users_snapshot)
+            mau = lim.get("max_active_users", admin.max_active_users_snapshot)
+            if mu is None or mau is None:
+                return uid, "saved_admin_limits_incomplete", False
             if is_suspend:
-                real_mu, real_mau = await _get_admin_limits_safe(client, panel, admin)
-                if real_mu is None:
-                    real_mu = admin.panel_max_users
-                if real_mau is None:
-                    real_mau = admin.panel_max_active_users
-                if not real_mu and admin.max_users_snapshot:
-                    real_mu = admin.max_users_snapshot
-                if not real_mau and admin.max_active_users_snapshot:
-                    real_mau = admin.max_active_users_snapshot
-                if real_mu is None or real_mau is None:
-                    return admin_uuid, "current admin limits could not be captured", None
-                # POISONED-CAPTURE GUARD. A fully zeroed live read with no recovery snapshot behind
-                # it is not a real limit — it is an admin already zeroed by an earlier restriction
-                # whose snapshot was lost. Storing 0/0 as "the real limits" makes every later restore
-                # hand back 0, leaving the reseller online but unable to create a single user, and it
-                # is self-perpetuating: each suspend re-captures the zero it just wrote. Re-zeroing
-                # is a no-op anyway, so skip the write, preserve any existing snapshot, and report it
-                # instead of recording the bogus value.
-                if (
-                    not real_mu
-                    and not real_mau
-                    and not admin.max_users_snapshot
-                    and not admin.max_active_users_snapshot
-                ):
-                    return admin_uuid, _ZERO_CAPTURE, None
-                lim: dict = {"max_users": real_mu, "max_active_users": real_mau}
-                try:
-                    # Freeze keeps max_active_users (existing users stay online); full suspend zeros both.
-                    await _set_admin_limits(client, panel, admin, 0, real_mau if freeze else 0)
-                    return admin_uuid, None, lim
-                except Exception as exc:  # noqa: BLE001
-                    return admin_uuid, str(exc)[:300], None
-            else:
-                lim = captured_limits.get(admin_uuid) or {}
-                # A captured limit of 0 is a REAL value (an admin legitimately at max_users=0),
-                # not "missing" — `x or snapshot` wrongly overrode it with the snapshot. Use an
-                # explicit None check so a genuine 0 is restored as 0.
-                mu = lim.get("max_users")
-                if mu is None:
-                    mu = admin.max_users_snapshot
-                mau = lim.get("max_active_users")
-                if mau is None:
-                    mau = admin.max_active_users_snapshot
-                if mu is None or mau is None:
-                    return admin_uuid, "saved admin limits are incomplete", None
-                try:
-                    await _set_admin_limits(client, panel, admin, int(mu), int(mau))
-                    return admin_uuid, None, lim
-                except Exception as exc:  # noqa: BLE001
-                    return admin_uuid, str(exc)[:300], None
+                mu, mau = 0, mau if freeze else 0
+            try:
+                await _set_admin_limits(client, panel, admin, int(mu), int(mau))
+            except Exception as exc:  # noqa: BLE001
+                return uid, *_operation_error(exc)
+            return uid, None, False
 
-    outcomes = await asyncio.gather(*[_patch_one(u) for u in remaining])
-
-    any_hard_fail = False
+    outcomes = await asyncio.gather(*(patch_one(u) for u in remaining))
     patched = 0
-    for admin_uuid, error, lim in outcomes:
+    for uid, error, retryable in outcomes:
         if error is None:
-            if is_suspend and lim is not None:
-                admin = by_uuid.get(admin_uuid)
-                if admin is not None:
-                    admin.max_users_snapshot = lim["max_users"]
-                    admin.max_active_users_snapshot = lim["max_active_users"]
-                captured_limits[admin_uuid] = lim
-            done_admins.add(admin_uuid)
-            failed_admins.pop(admin_uuid, None)
+            if is_suspend and uid not in independent:
+                lim = captured_limits[uid]
+                admin = by_uuid[uid]
+                admin.max_users_snapshot = lim["max_users"]
+                admin.max_active_users_snapshot = lim["max_active_users"]
+            done_admins.add(uid)
+            failed_admins.pop(uid, None)
             patched += 1
-        elif error == "__missing__":
-            done_admins.add(admin_uuid)
-            if admin_uuid not in progress["admins_missing"]:
-                progress["admins_missing"].append(admin_uuid)
         elif error == _ZERO_CAPTURE:
-            # Already at 0/0 with nothing to restore from: the restriction is applied (nothing to
-            # write), but no limits are recorded. Tracked so the owner can be told the real values
-            # are unknown for this admin and must be set by hand.
-            done_admins.add(admin_uuid)
+            done_admins.add(uid)
+            failed_admins.pop(uid, None)
             zero_capture = progress.setdefault("admins_zero_capture", [])
-            if admin_uuid not in zero_capture:
-                zero_capture.append(admin_uuid)
-            log.warning(
-                "admin %s is already at max_users=0/max_active_users=0 with no recovery snapshot; "
-                "not recording 0 as its real limits", admin_uuid,
-            )
-        elif await _admin_is_gone(client, panel, admin_uuid):
-            # The admin was deleted from the panel (by its parent, typically) after this action was
-            # queued. There are no limits to zero or restore on a row that does not exist, and no
-            # retry can change that — record it like a missing admin instead of failing the action.
-            done_admins.add(admin_uuid)
-            failed_admins.pop(admin_uuid, None)
-            if admin_uuid not in progress["admins_missing"]:
-                progress["admins_missing"].append(admin_uuid)
-            log.warning(
-                "admin %s no longer exists on panel %s; skipping its limits", admin_uuid, panel.key)
+            if uid not in zero_capture:
+                zero_capture.append(uid)
+            log.warning("enforcement action=%s panel=%s phase=limits code=unknown_zero_baseline",
+                        action.id, getattr(panel, "id", None))
+        elif error == "__missing__" or await _admin_is_gone(client, panel, uid):
+            done_admins.add(uid)
+            failed_admins.pop(uid, None)
+            if uid not in progress["admins_missing"]:
+                progress["admins_missing"].append(uid)
         else:
-            admin_attempts[admin_uuid] = admin_attempts.get(admin_uuid, 0) + 1
-            failed_admins[admin_uuid] = error
-            if admin_attempts[admin_uuid] >= _MAX_RETRIES:
-                any_hard_fail = True
-
+            admin_attempts[uid] = admin_attempts.get(uid, 0) + 1
+            failed_admins[uid] = error
+            if not retryable or admin_attempts[uid] >= _MAX_RETRIES:
+                stopped.add(uid)
+            log.warning("enforcement attempt action=%s panel=%s phase=limits target=%s code=%s attempt=%s",
+                        action.id, panel.id, by_uuid[uid].id, error, admin_attempts[uid])
+    progress["admin_terminal"] = sorted(stopped)
     progress["admins_done"] = sorted(done_admins)
     progress["admins_failed"] = failed_admins
     progress["admin_attempts"] = admin_attempts
     if is_suspend:
         progress["captured_limits"] = captured_limits
-        action.snapshot = {**snapshot, "limits": captured_limits or snapshot.get("limits", {})}
+        snapshot["limits"] = captured_limits
+        action.snapshot = snapshot
     else:
         action.snapshot = snapshot
     flag_modified(action, "snapshot")
 
-    if any_hard_fail:
+    if is_suspend:
+        await session.commit()
+        if await _current_action_status(session, action.id) == EnforcementActionStatus.reverted:
+            raise _RevertedMidFlight
+    if failed_admins and failed_admins.keys() <= stopped:
         action.status = EnforcementActionStatus.failed
         action.error = (
             f"admin limit failed for: {', '.join(list(failed_admins)[:10])}"[:1000]
@@ -1227,10 +1252,15 @@ async def queue_enforcement(
             if existing.status == EnforcementActionStatus.failed:
                 snap = existing.snapshot or {}
                 prog = _progress(snap)
+                if prog.get("notification_attempted"):
+                    return existing
                 prog["users_failed"] = {}
                 prog["user_attempts"] = {}
                 prog["admins_failed"] = {}
                 prog["admin_attempts"] = {}
+                for key in ("user_terminal", "admin_terminal", "password_terminal",
+                            "password_admin_attempts", "retry_not_before"):
+                    prog.pop(key, None)
                 existing.snapshot = snap
                 existing.status = EnforcementActionStatus.planned
                 existing.error = None
@@ -1406,7 +1436,9 @@ async def queue_restore(
             prog["admins_failed"] = {}
             prog["admin_attempts"] = {}
             snap["require_no_due"] = require_no_due
-            prog["password_attempts"] = 0
+            for key in ("user_terminal", "admin_terminal", "password_terminal",
+                        "password_admin_attempts", "retry_not_before"):
+                prog.pop(key, None)
             snap["reason"] = reason
             existing.snapshot = snap
             existing.status = EnforcementActionStatus.planned
@@ -1465,7 +1497,10 @@ async def queue_restore(
     source_snapshot = deepcopy(source.snapshot or {})
     source_progress = _progress(source_snapshot)
 
-    if source.status == EnforcementActionStatus.planned:
+    if source.status == EnforcementActionStatus.planned and not (
+        source_progress.get("users_done") or source_progress.get("admin_limits_intended")
+        or source_progress.get("password_lock_intent")
+    ):
         source.status = EnforcementActionStatus.reverted
         _revert_absorbed()
         await session.commit()
@@ -1480,10 +1515,13 @@ async def queue_restore(
     if source.status in (
         EnforcementActionStatus.partial,
         EnforcementActionStatus.failed,
+        EnforcementActionStatus.planned,
     ):
         completed_users = set(source_progress.get("users_done") or [])
         missing_users_set = set(source_progress.get("users_missing") or [])
-        completed_admins = set(source_progress.get("admins_done") or [])
+        completed_admins = set(source_progress.get("admins_done") or []) | set(
+            source_progress.get("admin_limits_intended") or []
+        )
         users_map = {
             uuid: owner
             for uuid, owner in users_map.items()
@@ -1492,7 +1530,7 @@ async def queue_restore(
         admins = [uuid for uuid in admins if uuid in completed_admins]
         limits = {uuid: limits[uuid] for uuid in admins if uuid in limits}
         source.status = EnforcementActionStatus.reverted
-        if not users_map and not admins and not absorbed_users:
+        if not users_map and not admins and not absorbed_users and not source_progress.get("password_lock_intent"):
             _revert_absorbed()
             await session.commit()
             return None
@@ -1537,6 +1575,11 @@ async def queue_restore(
             "captured_limits": limits,
         },
     }
+    snapshot["progress"]["admins_zero_capture"] = source_progress.get("admins_zero_capture") or []
+    if source_progress.get("password_tracking") or "password_lock_intent" in source_progress:
+        snapshot["password_targets"] = source_progress.get("password_lock_intent") or []
+    elif source.action == EnforcementActionType.freeze or _is_reassert(source):
+        snapshot["password_targets"] = []
     restore = EnforcementAction(
         reseller_id=reseller.id,
         invoice_id=source.invoice_id,
@@ -1604,22 +1647,40 @@ async def queue_freeze(session: AsyncSession, reseller: Reseller) -> Enforcement
 
 
 async def _notify_owner_failed(session: AsyncSession, action: EnforcementAction) -> None:
-    """Best-effort: tell the owner a queued suspension/restore failed after its retries, so a
-    stuck action (bad API key, panel unreachable) doesn't silently leave debt uncollected or a
-    paid reseller suspended. Never raises into the worker."""
-    try:
-        from app.services import owner_notify
+    """Claim the terminal alert durably. Telegram has no idempotent send API."""
+    from app.services import owner_notify
 
-        reseller = await session.get(Reseller, action.reseller_id)
-        who = owner_notify.user_link(reseller) if reseller else f"#{action.reseller_id}"
-        kind = _ACTION_KIND_FA.get(action.action, "مسدودسازی")
-        await owner_notify.notify_owner(
-            session,
-            f"⛔️ {kind} خودکار برای نماینده {who} پس از چند تلاش ناموفق ماند و متوقف شد.\n"
-            f"خطا: {(action.error or '—')[:300]}\n"
-            f"لطفاً اتصال/کلید API پنل را بررسی کنید و در صورت نیاز دستی اقدام کنید.",
-            html=bool(reseller),
-        )
+    snapshot = action.snapshot or {}
+    progress = _progress(snapshot)
+    if progress.get("notification_attempted"):
+        return
+    progress["notification_attempted"] = True
+    action.snapshot = snapshot
+    flag_modified(action, "snapshot")
+    await session.commit()
+
+    reseller = await session.get(Reseller, action.reseller_id)
+    kind = _ACTION_KIND_FA.get(action.action, "مسدودسازی")
+    who = owner_notify.user_link(reseller) if reseller else f"#{action.reseller_id}"
+    failed = action.status == EnforcementActionStatus.failed
+    state = "تکمیل نشد" if failed else "انجام شد و نیاز به بررسی دارد"
+    rows = [f"⚠️ {kind} برای {who} {state}.", f"شمارهٔ عملیات {action.id}"]
+    if progress.get("password_admins_failed"):
+        rows.append(f"تغییر وضعیت لینک ورود {len(progress['password_admins_failed'])} ادمین تأیید نشد.")
+    if progress.get("admins_zero_capture"):
+        rows.append(f"سقف قابل‌بازگردانی {len(progress['admins_zero_capture'])} ادمین نامعلوم است.")
+    if progress.get("admins_failed"):
+        rows.append(f"تغییر سقف {len(progress['admins_failed'])} ادمین تکمیل نشد.")
+    if progress.get("users_failed"):
+        rows.append(f"تغییر وضعیت {len(progress['users_failed'])} کاربر تکمیل نشد.")
+    if action.action != EnforcementActionType.delete_admin:
+        rows.append(f"تعداد کاربران پردازش‌شده {action.affected_count}")
+    rows.append("جزئیات را در گزارش عملیات سامانه بررسی کنید.")
+    if failed:
+        log.error("enforcement terminal action=%s panel=%s phase=%s",
+                  action.id, reseller.panel_id if reseller else None, progress.get("phase"))
+    try:
+        await owner_notify.notify_owner(session, "\n".join(rows), html=True)
     except Exception:  # noqa: BLE001
         log.warning("owner failure notification failed for action %s", action.id, exc_info=True)
 
@@ -1715,7 +1776,8 @@ async def _process_enforcement_action(
     # enters that phase — see the `admins_planned` handling in Phase 2, which had to be fixed to
     # honour an explicitly EMPTY list for that guarantee to actually hold.
     is_reassert = bool((action.snapshot or {}).get("reassert"))
-    if reseller.enforcement_state == EnforcementState.enforced and not is_reassert:
+    if (reseller.enforcement_state == EnforcementState.enforced and not is_reassert
+            and ((action.snapshot or {}).get("progress") or {}).get("phase") != "passwords"):
         action.status = EnforcementActionStatus.done
         await session.commit()
         return {"done": 1}
@@ -1778,6 +1840,10 @@ async def _process_enforcement_action(
     # ── Phase 2: zero admin limits (parallel) ────────────────────────────────
     descendants = await _bundle(session, reseller)
     by_uuid = {d.admin_uuid: d for d in descendants}
+    independent = await _independently_restricted(session, reseller, descendants)
+    fully_restricted = {
+        uid for uid, item in independent.items() if item.action == EnforcementActionType.disable_users
+    }
     # Bottom-up (leaf → root): children lose quota first so they can't create new
     # users while the parent still has capacity.
     # `or` would treat an explicitly EMPTY admin list as "not supplied" and fall through to the
@@ -1789,7 +1855,7 @@ async def _process_enforcement_action(
     admins_planned = snapshot.get("admins")
     if admins_planned is None:
         admins_planned = [d.admin_uuid for d in descendants]
-    admin_order = list(reversed(admins_planned))
+    admin_order = [u for u in reversed(admins_planned) if u not in fully_restricted]
     done_admins: set[str] = set(progress.get("admins_done") or [])
     failed_admins: dict[str, str] = dict(progress.get("admins_failed") or {})
     admin_attempts: dict[str, int] = dict(progress.get("admin_attempts") or {})
@@ -1801,7 +1867,7 @@ async def _process_enforcement_action(
         by_uuid=by_uuid, admin_order=admin_order,
         done_admins=done_admins, failed_admins=failed_admins,
         admin_attempts=admin_attempts, captured_limits=captured_limits,
-        is_suspend=True, parallelism=admin_parallelism,
+        is_suspend=True, parallelism=admin_parallelism, independent=independent,
     )
     result["patched_admins"] = patched_a
     if had_error:
@@ -1834,28 +1900,18 @@ async def _process_enforcement_action(
         return {"restore_queued": 1, "patched_users": result["patched_users"],
                 "patched_admins": result["patched_admins"]}
 
-    # ── Admin-login lockout (full suspend only) ──────────────────────────────
-    # After users are disabled and admin limits zeroed, revoke the suspended admins' panel login by
-    # setting a password on each (subtree). A re-assert is users-only (empty admin set) and must not
-    # trigger this. Best-effort, gated by the owner setting, and never fails the suspension.
-    if not is_reassert and admins_planned and not progress.get("password_locked"):
+    password_pending = password_failed = False
+    if not is_reassert and admins_planned:
         enabled, lock_pw, _restore_pw = await _lockout_config(session)
+        progress["password_tracking"] = True
         if enabled and lock_pw:
-            res = await _apply_admin_passwords(session, panel, descendants, lock_pw)
-            progress["password_locked"] = True
-            log.info(
-                "Admin lockout for reseller %s: %d locked, %d failed",
-                reseller.name, res["ok"], res["failed"],
+            progress["phase"] = "passwords"
+            targets = [d for d in descendants if d.admin_uuid in admin_order]
+            password_pending, password_failed = await _process_password_phase(
+                session, action, panel, targets, lock_pw, locking=True,
             )
-            await _notify_lockout_failures(session, reseller, res, locking=True)
-
-    # An admin whose real limits could not be captured needs the owner's attention BEFORE the restore
-    # that will have nothing to hand back — report it at suspend time, once per action.
-    if not progress.get("zero_capture_notified"):
-        zero_capture = list(progress.get("admins_zero_capture") or [])
-        if zero_capture:
-            await _notify_zero_capture(session, reseller, zero_capture)
-            progress["zero_capture_notified"] = True
+            if await _current_action_status(session, action.id) == EnforcementActionStatus.reverted:
+                raise _RevertedMidFlight
 
     reseller.enforcement_state = EnforcementState.enforced
     # Mark the cascade: a descendant whose users were disabled and whose limits were zeroed IS
@@ -1870,9 +1926,12 @@ async def _process_enforcement_action(
             continue
         if descendant.enforcement_state == EnforcementState.active:
             descendant.enforcement_state = EnforcementState.enforced
-    action.status = EnforcementActionStatus.done
-    action.error = None
-    progress["phase"] = "done"
+    action.status = (
+        EnforcementActionStatus.partial if password_pending else
+        EnforcementActionStatus.failed if password_failed else EnforcementActionStatus.done
+    )
+    action.error = "admin_login_lock_unverified" if password_pending or password_failed else None
+    progress["phase"] = "passwords" if action.error else "done"
     action.affected_count = len(done_users - missing_users)
     # Legacy cleanup: older rows may still carry a persisted panel_user_ids cache; strip it so the row
     # doesn't hold ~100 KB of integer-ID mappings that have no audit value after completion.
@@ -1886,12 +1945,11 @@ async def _process_enforcement_action(
 
     await session.commit()
     log.info(
-        "Enforcement done for reseller %s: %d users disabled, %d admins zeroed",
-        reseller.name,
-        len(done_users - missing_users),
-        len(done_admins),
+        "enforcement action=%s panel=%s status=%s users=%s limits=%s",
+        action.id, panel.id, action.status.value, len(done_users - missing_users),
+        len(done_admins - set(progress["admins_missing"]) - set(progress.get("admins_zero_capture") or [])),
     )
-    result["done"] = 1
+    result["partial" if password_pending else "failed" if password_failed else "done"] = 1
     return result
 
 
@@ -1955,21 +2013,47 @@ async def _process_restore_action(
     action.status = EnforcementActionStatus.partial
     descendants = await _bundle(session, reseller)
     by_uuid = {d.admin_uuid: d for d in descendants}
-    # A descendant that is INDEPENDENTLY frozen/suspended (by its OWN action — e.g. its parent froze
-    # it) must NOT be re-opened by THIS reseller's restore: doing so would lift a limit the
-    # descendant is meant to keep and would destroy its recovery snapshot. Independence is decided by
-    # whether the descendant owns a live action, NOT by its state alone: a cascade-suspended
-    # descendant now also carries `enforced` (so the panel and the storefront guard can see it), and
-    # judging by state would make the root's own restore skip its entire subtree.
-    independently_enforced = await _independently_restricted(session, reseller, descendants)
+    independent = await _independently_restricted(session, reseller, descendants)
+    fully_restricted = {
+        uid for uid, item in independent.items() if item.action == EnforcementActionType.disable_users
+    }
     limits: dict[str, dict] = dict(snapshot.get("limits") or {})
-    # Top-down (root → leaf): parent quotas restored first so children's quota
-    # is meaningful as soon as they get it back.
-    admins = [u for u in (snapshot.get("admins") or limits) if u not in independently_enforced]
+    source = await session.get(EnforcementAction, snapshot["source_action_id"]) if snapshot.get(
+        "source_action_id"
+    ) else None
+    source_snapshot = (source.snapshot or {}) if source is not None else {}
+    source_progress = source_snapshot.get("progress") or {}
+    unknown = set(progress.get("admins_zero_capture") or []) | set(source_progress.get("admins_zero_capture") or [])
+    admins = [
+        u for u in (snapshot.get("admins") or limits)
+        if u not in fully_restricted and u not in unknown
+    ]
     done_admins: set[str] = set(progress.get("admins_done") or [])
     failed_admins: dict[str, str] = dict(progress.get("admins_failed") or {})
     admin_attempts: dict[str, int] = dict(progress.get("admin_attempts") or {})
     captured_limits: dict[str, dict] = dict(progress.get("captured_limits") or limits)
+    frozen_targets = dict(progress.get("frozen_restore_limits") or {})
+    for uid in admins[:]:
+        remaining_restriction = independent.get(uid)
+        if remaining_restriction is None:
+            continue
+        mau = _freeze_active_limit(remaining_restriction, uid)
+        if source_progress.get("admin_limit_sources", {}).get(uid) == "live_frozen":
+            mau = (limits.get(uid) or {}).get("max_active_users", mau)
+        if mau is None:
+            unknown.add(uid)
+            admins.remove(uid)
+            continue
+        desired = {"max_users": 0, "max_active_users": mau}
+        if frozen_targets.get(uid) != desired:
+            done_admins.discard(uid)
+        frozen_targets[uid] = desired
+        captured_limits[uid] = desired
+    progress["frozen_restore_limits"] = frozen_targets
+    progress["admins_zero_capture"] = sorted(unknown)
+    # Old restore records can already be in the user phase with a skipped frozen child.
+    if any(uid in frozen_targets and uid not in done_admins for uid in admins):
+        progress["phase"] = "limits"
 
     result: dict = {"restored_users": 0, "restored_admins": 0}
 
@@ -2006,48 +2090,44 @@ async def _process_restore_action(
         snapshot=snapshot, progress=progress,
         users_map=users_map, done_users=done_users, missing_users=missing_users,
         failed_users=failed_users, user_attempts=user_attempts,
-        enable=True, chunk_size=user_chunk_size,
+        enable=True, chunk_size=user_chunk_size, blocked_owners=fully_restricted,
     )
     result["restored_users"] = patched_u
     if had_error:
         result["partial"] = int(action.status == EnforcementActionStatus.partial)
         result["failed"] = int(action.status == EnforcementActionStatus.failed)
         return result
+    restored_users = done_users - missing_users - set(progress.get("users_policy_skipped") or [])
 
     # Prove the re-enable actually landed on OUR users before declaring the reseller active —
     # a silent miss here would leave a paying customer's users offline while we report success.
     if patched_u and await _fail_if_writes_missed(
         session, action, client, panel,
-        sorted(done_users - missing_users), expect_enabled=True,
+        sorted(restored_users), expect_enabled=True,
     ):
         result["failed"] = 1
         return result
 
-    # ── Restore admin logins ─────────────────────────────────────────────────
-    # Empty default restores direct UUID login. Keep failed password writes resumable,
-    # without delaying the users/limits already restored. Skip independently restricted branches.
-    password_failed = False
-    password_exhausted = False
-    if not progress.get("password_restored"):
-        enabled, _lock_pw, restore_pw = await _lockout_config(session)
-        if enabled:
-            pw_done = set(progress.get("password_admins_done") or [])
-            targets = [d for d in descendants
-                       if d.admin_uuid not in independently_enforced and d.admin_uuid not in pw_done]
-            res = await _apply_admin_passwords(session, panel, targets, restore_pw)
-            pw_done.update(res.get("ok_uuids") or [])
-            progress["password_admins_done"] = sorted(pw_done)
-            progress["password_admins_failed"] = res.get("failed_uuids") or []
-            password_failed = bool(res["failed"])
-            progress["password_restored"] = not password_failed
-            if password_failed:
-                progress["password_attempts"] = int(progress.get("password_attempts") or 0) + 1
-                password_exhausted = progress["password_attempts"] >= _MAX_RETRIES
-            log.info(
-                "Admin login restore for reseller %s: %d reset, %d failed",
-                reseller.name, res["ok"], res["failed"],
-            )
-            await _notify_lockout_failures(session, reseller, res, locking=False)
+    password_pending = password_failed = False
+    enabled, _lock_pw, restore_pw = await _lockout_config(session)
+    if "password_targets" in snapshot:
+        selected = set(snapshot["password_targets"])
+    elif source_progress.get("password_tracking") or "password_lock_intent" in source_progress:
+        selected = set(source_progress.get("password_lock_intent") or [])
+    elif source is not None and (source.action == EnforcementActionType.freeze or _is_reassert(source)):
+        selected = set()
+    elif enabled and not progress.get("password_restored"):
+        # Historical suspensions recorded a single lock flag, without a target ledger.
+        # Legacy failed restores already know exactly which account needs reconciliation.
+        selected = set(progress.get("password_admins_failed") or [d.admin_uuid for d in descendants])
+    else:
+        selected = set()
+    targets = [d for d in descendants if d.admin_uuid in selected and d.admin_uuid not in fully_restricted]
+    if targets:
+        password_pending, password_failed = await _process_password_phase(
+            session, action, panel, targets, restore_pw, locking=False,
+        )
+    progress["password_restored"] = not password_pending and not password_failed
 
     if await registration_policy.blocking(session, reseller):
         action.status = EnforcementActionStatus.failed
@@ -2059,17 +2139,24 @@ async def _process_restore_action(
     for descendant in descendants:
         # Keep the recovery snapshot of an independently frozen/suspended descendant — it was
         # NOT restored above and still needs its snapshot to be lifted by its own action.
-        if descendant.admin_uuid in independently_enforced:
+        restriction = independent.get(descendant.admin_uuid)
+        if restriction is not None:
+            if (restriction.action == EnforcementActionType.freeze
+                    and restriction.reseller_id != descendant.id
+                    and descendant.enforcement_state == EnforcementState.enforced):
+                descendant.enforcement_state = EnforcementState.active
             continue
         # Clear the recovery snapshot ONLY for admins whose limits this restore actually re-applied.
         # Clearing it unconditionally destroyed the real max_users of every admin a restore had not
         # touched (the source carried no limits) — after which the next suspend captured the panel's
         # zero as the "real" limit and every later restore handed back 0. The snapshot is the last
         # copy of that number: keep it until it has demonstrably been put back.
-        if descendant.admin_uuid not in done_admins:
+        if (descendant.admin_uuid in done_admins
+                and descendant.admin_uuid not in set(progress["admins_missing"])):
+            descendant.max_users_snapshot = None
+            descendant.max_active_users_snapshot = None
+        if descendant.admin_uuid not in set(admins) | unknown:
             continue
-        descendant.max_users_snapshot = None
-        descendant.max_active_users_snapshot = None
         # Suspended-by-cascade descendants go back to `active` with the root (see the suspend
         # finalize). An independently restricted one was skipped above and keeps its own state.
         if descendant.id != reseller.id:
@@ -2090,23 +2177,22 @@ async def _process_restore_action(
             absorbed.status = EnforcementActionStatus.reverted
 
     action.status = (
-        EnforcementActionStatus.failed if password_exhausted else
-        EnforcementActionStatus.partial if password_failed else EnforcementActionStatus.done
+        EnforcementActionStatus.partial if password_pending else
+        EnforcementActionStatus.failed if password_failed else EnforcementActionStatus.done
     )
-    action.error = "admin password restore failed" if password_failed else None
-    progress["phase"] = "passwords" if password_failed else "done"
-    action.affected_count = len(done_users - missing_users)
+    action.error = "admin_login_restore_unverified" if password_pending or password_failed else None
+    progress["phase"] = "passwords" if action.error else "done"
+    action.affected_count = len(restored_users)
     snapshot.pop("panel_user_ids", None)
     action.snapshot = snapshot
     flag_modified(action, "snapshot")
     await session.commit()
     log.info(
-        "Restore done for reseller %s: %d users enabled, %d admins restored",
-        reseller.name,
-        patched_u,
-        result["restored_admins"],
+        "enforcement action=%s panel=%s status=%s users=%s limits=%s",
+        action.id, panel.id, action.status.value, len(restored_users),
+        len(done_admins - set(progress["admins_missing"])),
     )
-    result["failed" if password_exhausted else "partial" if password_failed else "done"] = 1
+    result["partial" if password_pending else "failed" if password_failed else "done"] = 1
     return result
 
 
@@ -2522,6 +2608,27 @@ def _empty_queue_result() -> dict:
     }
 
 
+def _retry_due():
+    deadline = EnforcementAction.snapshot["progress"]["retry_not_before"].as_integer()
+    return or_(deadline.is_(None), deadline <= int(dt.datetime.now(dt.timezone.utc).timestamp()))
+
+
+async def _schedule_retry(session: AsyncSession, action: EnforcementAction) -> None:
+    snapshot = action.snapshot or {}
+    progress = _progress(snapshot)
+    attempts = [
+        n for key in ("user_attempts", "admin_attempts", "password_admin_attempts")
+        for n in (progress.get(key) or {}).values()
+    ]
+    if not attempts:
+        return
+    delay = min(30 * 60, 5 * 60 * 2 ** (min(max(attempts), _MAX_RETRIES) - 1))
+    progress["retry_not_before"] = int(dt.datetime.now(dt.timezone.utc).timestamp() + delay * (1 + random.random() / 5))
+    action.snapshot = snapshot
+    flag_modified(action, "snapshot")
+    await session.commit()
+
+
 _PENDING_ACTION_FILTER = (
     EnforcementAction.action.in_(
         [
@@ -2562,6 +2669,7 @@ async def _process_panel_queue_ready(
             select(EnforcementAction)
             .where(
                 *_PENDING_ACTION_FILTER,
+                _retry_due(),
                 # Scope to this panel only. A scalar subquery keeps the row-lock on
                 # EnforcementAction (not the joined Reseller rows).
                 EnforcementAction.reseller_id.in_(
@@ -2608,10 +2716,13 @@ async def _process_panel_queue_ready(
             step = {"skipped": 1, "reverted_midflight": 1}
         # A hard failure (exhausted retries) is no longer silent: ping the owner so a stuck
         # suspension/restore is visible instead of leaving debt uncollected.
-        if step.get("failed"):
+        progress = ((action.snapshot or {}).get("progress") or {}) if not step.get("reverted_midflight") else {}
+        if step.get("failed") or (step.get("done") and progress.get("admins_zero_capture")):
             await _notify_owner_failed(session, action)
         elif step.get("obsolete"):
             await _notify_owner_obsolete(session, action)
+        elif step.get("partial") and action.action != EnforcementActionType.delete_admin:
+            await _schedule_retry(session, action)
         for key in result:
             if key != "picked":
                 result[key] += int(step.get(key, 0) or 0)
@@ -2690,7 +2801,7 @@ async def process_enforcement_queue(
             await session.execute(
                 select(Reseller.panel_id)
                 .join(EnforcementAction, EnforcementAction.reseller_id == Reseller.id)
-                .where(*_PENDING_ACTION_FILTER)
+                .where(*_PENDING_ACTION_FILTER, _retry_due())
                 .distinct()
             )
         ).scalars().all())

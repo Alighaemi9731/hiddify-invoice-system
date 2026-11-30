@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import re
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from app.services import enforcement
 from app.services.panel_client import admin_api
@@ -117,6 +118,7 @@ def test_set_admin_password_mirrors_form_and_injects_password(monkeypatch):
             return _Response(302)                        # success → redirect to list
 
     monkeypatch.setattr(admin_api.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(admin_api.AdminApiClient, "admin_link_login_works", AsyncMock(return_value=False))
     asyncio.run(
         admin_api.AdminApiClient().set_admin_password(
             _panel(), "5836db89-8bcd-4c9c-8e2b-cbc484696382", "blocked-node"
@@ -161,7 +163,7 @@ def test_set_admin_password_ambiguous_search_fails_closed(monkeypatch):
         asyncio.run(admin_api.AdminApiClient().set_admin_password(_panel(), "u", "pw"))
     except RuntimeError as exc:
         err = exc
-    assert err is not None and "returned 2 rows" in str(err)
+    assert err is not None and "password_legacy_ambiguous" in str(err)
 
 
 def test_set_admin_password_form_validation_error_raises(monkeypatch):
@@ -220,7 +222,7 @@ def test_set_admin_password_refuses_a_form_belonging_to_another_admin(monkeypatc
         )
     except RuntimeError as exc:
         err = exc
-    assert err is not None and "another admin" in str(err)
+    assert err is not None and "password_legacy_form_for_another_admin" in str(err)
 
 
 def test_apply_admin_passwords_skips_owner_and_survives_failures(monkeypatch):
@@ -248,14 +250,11 @@ def test_apply_admin_passwords_skips_owner_and_survives_failures(monkeypatch):
     assert "OWNER" not in touched                 # owner login never changed
     assert touched.count("sub1") == 1             # deduped
     assert res["ok"] == 2 and res["failed"] == 1  # sub1, sub2 ok; boom failed
-    # The failing admin is NAMED so the owner alert can say who kept their panel login.
-    assert res["failed_names"] == ["Boom"]
+    assert res["failed_uuids"] == ["boom"]
 
 
 def test_clear_password_requires_a_verified_uuid_login(monkeypatch):
     """An unpatched panel silently ignores blank new_password; never report that as success."""
-    from unittest.mock import AsyncMock
-
     captured = {}
 
     class FakeClient:
@@ -283,7 +282,7 @@ def test_clear_password_requires_a_verified_uuid_login(monkeypatch):
     assert captured['new_password'] == ''
     assert captured['invoice_clear_password'] == '1'
     import pytest
-    with pytest.raises(RuntimeError, match='not cleared'):
+    with pytest.raises(RuntimeError, match='password_legacy_clear_unverified'):
         asyncio.run(client.set_admin_password(_panel(), '5836db89-8bcd-4c9c-8e2b-cbc484696382', ''))
 
 

@@ -14,7 +14,9 @@ import html
 import logging
 import re
 import uuid as uuidlib
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 
 import httpx
 
@@ -71,6 +73,31 @@ class PanelAuthError(RuntimeError):
     lets callers ask the real question ("does this admin still exist?") instead of retrying a
     credential that can never work.
     """
+
+
+class PanelOperationError(RuntimeError):
+    """A safe operation error for durable progress and operator reports."""
+
+    def __init__(self, code: str, *, status: int | None = None, retryable: bool = False):
+        self.code = code
+        self.status = status
+        self.retryable = retryable or status in (408, 429) or (status is not None and status >= 500)
+        super().__init__(f"{code} (HTTP {status})" if status is not None else code)
+
+
+PasswordOutcome = Literal["updated", "unchanged", "missing"]
+
+
+def _password_document(response: httpx.Response, error: str) -> dict:
+    if response.status_code != 200:
+        raise PanelOperationError(error, status=response.status_code)
+    try:
+        body = response.json()
+    except ValueError:
+        raise PanelOperationError("password_invalid_response") from None
+    if not isinstance(body, dict) or body.get("extension_version") != 1:
+        raise PanelOperationError("password_invalid_response")
+    return body
 
 
 def _mask_key(key: str | None) -> str:
@@ -547,22 +574,51 @@ class AdminApiClient(PanelClient):
             # A read-only capability probe before the first mutation. 401/403 is never a downgrade.
             probe = await client.get(f"{panel.admin_api_base}/users/{targets[0]}/",
                                      headers=self._headers(panel, api_key))
-            if probe.status_code != 200 or probe.json().get("user", {}).get("uuid") != targets[0]:
-                raise RuntimeError("Panel has no authenticated JSON bulk capability")
-            response = await client.post(
-                f"{panel.admin_api_base}/users/bulk/", headers=self._headers(panel, api_key),
-                json={"action": action, "uuids": targets},
-            )
-            if response.status_code != 200 or response.json().get("count") != len(targets):
-                raise RuntimeError(f"JSON bulk action unconfirmed (HTTP {response.status_code})")
+            if probe.status_code != 200:
+                raise PanelOperationError("bulk_capability_unavailable", status=probe.status_code)
+            if probe.json().get("user", {}).get("uuid") != targets[0]:
+                raise PanelOperationError("bulk_target_unconfirmed", retryable=True)
+            write_error: Exception | None = None
+            try:
+                response = await client.post(
+                    f"{panel.admin_api_base}/users/bulk/", headers=self._headers(panel, api_key),
+                    json={"action": action, "uuids": targets},
+                )
+            except httpx.TransportError as exc:
+                write_error = exc
+                response = None
+            if response is not None and response.status_code != 200:
+                code = "bulk_user_write"
+                if response.status_code == 400 and action == "enable":
+                    try:
+                        detail = response.json()
+                    except ValueError:
+                        detail = None
+                    if isinstance(detail, dict) and str(detail.get("message", "")).startswith(
+                        "Active user limit reached:"
+                    ):
+                        code = "active_user_limit_reached"
+                error = PanelOperationError(code, status=response.status_code)
+                if not error.retryable:
+                    raise error
+                write_error = error
+            elif response is not None:
+                try:
+                    outcome = response.json()
+                except ValueError:
+                    outcome = None
+                if not isinstance(outcome, dict) or outcome.get("count") != len(targets):
+                    write_error = PanelOperationError("bulk_user_result_unconfirmed", retryable=True)
         for uid in targets:
             # Owner credentials prove scope above; the owner key verifies existence after delete.
             row = await self.get_user(panel, uid, api_key=panel.owner_uuid)
-            if action == "delete":
-                if row is not None:
-                    raise RuntimeError("Bulk delete readback still contains a target")
-            elif row is None or row.get("enable") is not (action == "enable"):
-                raise RuntimeError("Bulk enable/disable readback did not match")
+            matches = row is None if action == "delete" else (
+                row is not None and row.get("enable") is (action == "enable")
+            )
+            if not matches:
+                if write_error is not None:
+                    raise write_error
+                raise PanelOperationError("bulk_user_readback_unverified", retryable=True)
 
     @writable_panel
     async def bulk_set_users_enabled(  # noqa: ANN001
@@ -722,30 +778,46 @@ class AdminApiClient(PanelClient):
     ) -> tuple[int | None, int | None]:
         """Return (max_users, max_active_users) for an admin, or (None, None)."""
         d = await self.get_admin(panel, admin_uuid, api_key=api_key)
-        if d is None:
+        if not isinstance(d, dict) or d.get("uuid") != admin_uuid.lower():
             return (None, None)
-        return (d.get("max_users"), d.get("max_active_users"))
+        mu, mau = d.get("max_users"), d.get("max_active_users")
+        return (mu, mau) if type(mu) is int and type(mau) is int else (None, None)
 
     async def _patch_admin(  # noqa: ANN001
-        self, panel, admin_uuid: str, body: dict, *, api_key: str | None = None
+        self, panel, admin_uuid: str, body: dict, *, api_key: str | None = None, verify: bool = False
     ) -> None:
         """PATCH an admin_user with arbitrary fields, tolerating the Hiddify v12 bug where
         the PATCH applies but returns HTTP 500 ("name 'admins' is not defined"). On a non-2xx
         we re-GET and accept the change if every field we sent actually took effect."""
         url = f"{panel.admin_api_base}/admin_user/{admin_uuid}/"
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.patch(url, headers=self._headers(panel, api_key), json=body)
-            if resp.status_code < 400:
+            write_error: httpx.TransportError | None = None
+            try:
+                resp = await client.patch(url, headers=self._headers(panel, api_key), json=body)
+            except httpx.TransportError as exc:
+                if not verify:
+                    raise
+                write_error = exc
+                resp = None
+            if resp is not None and resp.is_success and not verify:
                 return
             try:
                 check = await client.get(url, headers=self._headers(panel, api_key))
                 if check.status_code < 400:
                     d = check.json()
-                    if all(d.get(k) == v for k, v in body.items()):
+                    if isinstance(d, dict) and (
+                        not verify or d.get("uuid") == admin_uuid.lower()
+                    ) and all(d.get(k) == v for k, v in body.items()):
                         return
             except Exception:  # noqa: BLE001
                 pass
-            raise RuntimeError(f"PATCH admin_user {resp.status_code}: {resp.text[:300]}")
+            if write_error is not None:
+                raise write_error
+            assert resp is not None
+            raise PanelOperationError(
+                "admin_limits_unverified" if verify else "admin_patch_unverified",
+                status=resp.status_code, retryable=resp.is_success,
+            )
 
     @writable_panel
     async def set_can_add_admin(  # noqa: ANN001
@@ -764,132 +836,186 @@ class AdminApiClient(PanelClient):
         await self._patch_admin(
             panel, admin_uuid,
             {"max_users": max_users, "max_active_users": max_active_users},
-            api_key=api_key,
+            api_key=api_key, verify=True,
         )
 
     @writable_panel
     async def set_admin_password(  # noqa: ANN001
-        self, panel, admin_uuid: str, password: str, *, api_key: str | None = None
-    ) -> None:
-        """Set an admin's LOGIN password via Hiddify's own Flask-Admin edit form.
+        self, panel, admin_uuid: str, password: str, *, api_key: str | None = None,
+        before_lock_write: Callable[[], Awaitable[None]] | None = None,
+        lock_write_started: bool = False,
+    ) -> PasswordOutcome:
+        """Change a password and prove its effect on the UUID link from a fresh session.
 
-        Hiddify's v2 REST API exposes NO password field (verified against `PatchAdminSchema`), so —
-        exactly like `_user_bulk_action` does for bulk enable/disable — we drive the panel's own
-        authenticated web form. Setting a non-empty password matters for enforcement: Hiddify's auth
-        rejects UUID-link login when `account.password != ""`, so a suspended reseller can no longer
-        open their panel via their UUID link and re-enable their own users. Restore sets it back.
-
-        The form is submitted by MIRRORING it: we GET the edit page and resend every field the panel
-        rendered verbatim, injecting only `new_password`. This never invents a value, so it cannot
-        clobber the admin's name / limits / uuid / mode even if Hiddify reshuffles the form. Auth uses
-        the panel's super-admin key (default header) so it can edit any sub-admin. Empty passwords
-        require the explicit form extension and verified unauthenticated UUID-link login."""
+        The suspension worker records intent before changing an open link. An account that
+        already had a password belongs to its existing authentication policy.
+        """
         if admin_uuid.lower() == panel.owner_uuid.lower():
-            raise RuntimeError("Refusing to change the panel owner password")
+            raise PanelOperationError("password_owner_protected")
         clearing = password == ""
-        if clearing and await self.admin_link_login_works(panel, admin_uuid):
-            return
-        headers = self._headers(panel, api_key)
+        headers = self._headers(panel, api_key or panel.owner_uuid)
         headers["User-Agent"] = "invoice-system-admin-lockout/1"
         list_url = f"{panel.proxy_base}{ADMIN_LIST_PATH}"
         async with httpx.AsyncClient(
             timeout=max(self.timeout, 120.0), follow_redirects=False, headers=headers
         ) as client:
-            # 1) Resolve the Flask-Admin numeric row id by searching the admin list by uuid (the
-            #    list is `column_searchable_list = ["name", "uuid"]`, so uuid search is exact).
             search = await client.get(list_url, params={"search": admin_uuid})
             if search.status_code == 404:
-                await self._json_admin_password(panel, admin_uuid, password)
-                return
-            if search.status_code >= 400:
-                raise RuntimeError(f"admin list {search.status_code}: {search.text[:200]}")
-            if 300 <= search.status_code < 400:
-                # Same trap as the bulk page: an unauthenticated page request is a 302 to the login
-                # screen, and its empty body would otherwise read as "this admin isn't in the list".
-                raise PanelAuthError(
-                    f"Hiddify rejected the admin key {_mask_key(headers['Hiddify-API-Key'])} for "
-                    f"the admin list ({search.status_code} → {_redirect_target(search)})"
+                return await self._json_admin_password(
+                    panel, admin_uuid, password, before_lock_write, lock_write_started,
                 )
+            if search.status_code != 200:
+                raise PanelOperationError("password_legacy_list", status=search.status_code)
             ids = re.findall(rf'{ADMIN_LIST_PATH}edit/\?[^"\']*?\bid=(\d+)', search.text)
-            unique_ids = sorted(set(ids))
+            unique_ids = set(ids)
             if not unique_ids:
-                raise RuntimeError(f"admin {admin_uuid} not found in list")
-            if len(unique_ids) > 1:
-                # Ambiguous → fail closed rather than risk editing the wrong admin.
-                raise RuntimeError(f"admin {admin_uuid} search returned {len(unique_ids)} rows")
-            row_id = unique_ids[0]
+                if await self.admin_exists(panel, admin_uuid, api_key=panel.owner_uuid) is False:
+                    return "missing"
+                raise PanelOperationError("password_legacy_target_unconfirmed", retryable=True)
+            if len(unique_ids) != 1:
+                raise PanelOperationError("password_legacy_ambiguous")
 
-            # 2) GET the edit form and mirror every field, then inject the new password.
+            row_id = unique_ids.pop()
             edit_url = f"{list_url}edit/"
             page = await client.get(edit_url, params={"id": row_id})
-            if page.status_code >= 400:
-                raise RuntimeError(f"admin edit page {page.status_code}: {page.text[:200]}")
-            if 300 <= page.status_code < 400:
-                raise PanelAuthError(
-                    f"Hiddify rejected the admin key {_mask_key(headers['Hiddify-API-Key'])} for "
-                    f"the admin edit page ({page.status_code} → {_redirect_target(page)})"
-                )
+            if page.status_code != 200:
+                if page.status_code == 404 and await self.admin_exists(
+                    panel, admin_uuid, api_key=panel.owner_uuid,
+                ) is False:
+                    return "missing"
+                raise PanelOperationError("password_legacy_form", status=page.status_code)
             fields = _scrape_edit_form_fields(page.text)
-            if "new_password" not in fields and "csrf_token" not in fields:
-                raise RuntimeError("admin edit form not recognized (no csrf/new_password)")
-            # The form carries the admin's own uuid — the one identity Hiddify never renumbers. Refuse
-            # to POST a form that belongs to a DIFFERENT admin: a row id resolved from a list page is
-            # exactly the kind of indirection that once disabled 305 other resellers' users.
-            form_uuid = (fields.get("uuid") or "").strip().lower()
-            if form_uuid and form_uuid != admin_uuid.strip().lower():
-                raise RuntimeError(f"admin edit form is for another admin (row {row_id})")
+            if "new_password" not in fields or "csrf_token" not in fields:
+                raise PanelOperationError("password_legacy_invalid_form")
+            if (fields.get("uuid") or "").strip().lower() != admin_uuid.strip().lower():
+                raise PanelOperationError("password_legacy_form_for_another_admin")
+            if clearing or before_lock_write is not None:
+                login_works = await self.admin_link_login_works(panel, admin_uuid)
+                if login_works == clearing:
+                    return "updated" if lock_write_started else "unchanged"
             fields["new_password"] = password
             if clearing:
-                # Stock Hiddify ignores empty new_password; use the owner-only extension.
                 fields["invoice_clear_password"] = "1"
-
-            resp = await client.post(edit_url, params={"id": row_id}, data=fields)
-            # Flask-Admin redirects (3xx) to the list on success; a validation error re-renders the
-            # form (200) with an error alert. Treat a 200 carrying an error marker as a failure.
-            if resp.status_code >= 400:
-                raise RuntimeError(f"admin edit POST {resp.status_code}: {resp.text[:200]}")
-            if _is_login_redirect(resp):
-                raise PanelAuthError("admin password update redirected to login")
-            if resp.status_code < 300 and re.search(
-                r'alert-danger|is-invalid|has-error', resp.text, re.I
+            if before_lock_write is not None and not lock_write_started:
+                await before_lock_write()
+            write_error: Exception | None = None
+            try:
+                resp = await client.post(edit_url, params={"id": row_id}, data=fields)
+                if resp.status_code >= 400 or _is_login_redirect(resp):
+                    write_error = PanelOperationError("password_legacy_write", status=resp.status_code)
+                elif resp.status_code < 300 and re.search(
+                    r'alert-danger|is-invalid|has-error', resp.text, re.I
+                ):
+                    write_error = PanelOperationError("password_legacy_form_validation")
+            except httpx.TransportError as exc:
+                write_error = exc
+            if write_error is not None and (
+                isinstance(write_error, PanelOperationError) and not write_error.retryable
             ):
-                raise RuntimeError("admin edit POST rejected (form validation error)")
-        if clearing and not await self.admin_link_login_works(panel, admin_uuid):
-            raise RuntimeError(
-                "Admin password was not cleared; install deploy/hiddify-password-clear.py on this panel"
-            )
+                if write_error.status == 404 and await self.admin_exists(
+                    panel, admin_uuid, api_key=panel.owner_uuid,
+                ) is False:
+                    return "missing"
+                raise write_error
+        if await self.admin_link_login_works(panel, admin_uuid) != clearing:
+            if write_error is not None:
+                raise write_error
+            raise PanelOperationError("password_legacy_clear_unverified" if clearing
+                                      else "password_link_unverified", retryable=not clearing)
+        return "updated"
 
-    async def _json_admin_password(self, panel, admin_uuid: str, password: str) -> None:
-        if admin_uuid.lower() == panel.owner_uuid.lower():
-            raise RuntimeError("Refusing to change the panel owner password")
-        url = f"{panel.admin_api_base}/invoice/admin-password/{admin_uuid}/"
+    async def _json_admin_password(  # noqa: ANN001
+        self, panel, admin_uuid: str, password: str,
+        before_lock_write: Callable[[], Awaitable[None]] | None,
+        lock_write_started: bool,
+    ) -> PasswordOutcome:
+        base = f"{panel.admin_api_base}/invoice"
+        url = f"{base}/admin-password/{admin_uuid}/"
         async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as client:
             headers = self._headers(panel, panel.owner_uuid)
-            probe = await client.get(url, headers=headers)
-            if probe.status_code != 200 or probe.json().get("extension_version") != 1:
-                raise RuntimeError("Install the v14 invoice password extension before lockout/restore")
-            response = await client.patch(url, headers=headers, json={"password": password})
-            if response.status_code != 200:
-                raise RuntimeError(f"Invoice password extension HTTP {response.status_code}")
-            check = await client.get(url, headers=headers)
-            if check.status_code != 200 or check.json().get("has_password") is not bool(password):
-                raise RuntimeError("Invoice password extension readback failed")
-        login_works = await self.admin_link_login_works(panel, admin_uuid)
-        if login_works != (password == ""):
-            raise RuntimeError("Admin UUID login verification failed after password change")
+
+            async def read_target() -> bool | None:
+                response = await client.get(url, headers=headers)
+                if response.status_code == 404:
+                    capability = await client.get(f"{base}/capabilities/", headers=headers)
+                    if _password_document(capability, "password_extension_unavailable").get(
+                        "password_set_clear"
+                    ) is not True:
+                        raise PanelOperationError("password_extension_unavailable")
+                    if await self.admin_exists(panel, admin_uuid, api_key=panel.owner_uuid) is False:
+                        return None
+                    raise PanelOperationError("password_target_unconfirmed", retryable=True)
+                body = _password_document(response, "password_target_read")
+                if body.get("uuid") != admin_uuid.lower() or not isinstance(body.get("has_password"), bool):
+                    raise PanelOperationError("password_invalid_response")
+                return body["has_password"]
+
+            has_password = await read_target()
+            if has_password is None:
+                return "missing"
+            if has_password == bool(password) and (not password or before_lock_write is not None):
+                if await self.admin_link_login_works(panel, admin_uuid) != (not password):
+                    raise PanelOperationError("password_link_unverified", retryable=True)
+                return "updated" if lock_write_started else "unchanged"
+
+            if before_lock_write is not None and not lock_write_started:
+                await before_lock_write()
+            write_error: Exception | None = None
+            try:
+                response = await client.patch(url, headers=headers, json={"password": password})
+                if response.status_code != 200:
+                    raise PanelOperationError("password_extension_write", status=response.status_code)
+                try:
+                    _password_document(response, "password_extension_write")
+                except PanelOperationError:
+                    raise PanelOperationError("password_write_unconfirmed", retryable=True) from None
+            except (PanelOperationError, httpx.TransportError) as exc:
+                write_error = exc
+            if isinstance(write_error, PanelOperationError) and not write_error.retryable:
+                if write_error.status == 404 and await read_target() is None:
+                    return "missing"
+                raise write_error
+            after = await read_target()
+            if after is None:
+                return "missing"
+            if after != bool(password):
+                if write_error is not None:
+                    raise write_error
+                raise PanelOperationError("password_readback_unverified", retryable=True)
+            if write_error is not None and password and has_password:
+                # Presence alone cannot prove replacement of one non-empty value by another.
+                raise write_error
+        if await self.admin_link_login_works(panel, admin_uuid) != (not password):
+            raise PanelOperationError("password_link_unverified", retryable=True)
+        return "updated"
 
     async def admin_link_login_works(self, panel, admin_uuid: str) -> bool:  # noqa: ANN001
-        """Check UUID login in a fresh session without API credentials or prior cookies."""
-        async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True) as client:
-            response = await client.get(
-                panel.admin_link(admin_uuid), headers={"User-Agent": "Mozilla/5.0 invoice-system"}
-            )
-        return (
-            response.status_code == 200
-            and "force=1" not in str(response.url)
-            and not re.search(r'name=["\'](?:secret_textbox|password_textbox|username|password)["\']', response.text)
-            and "/admin/" in response.url.path
+        """A recognized dashboard or login challenge; transport errors are indeterminate."""
+        url = httpx.URL(panel.admin_link(admin_uuid))
+        async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as client:
+            for _ in range(8):
+                response = await client.get(url, headers={"User-Agent": "Mozilla/5.0 invoice-system"})
+                if not response.is_redirect:
+                    break
+                location = response.headers.get("location")
+                if not location:
+                    raise PanelOperationError("password_link_redirect")
+                target = url.join(location)
+                if (target.scheme, target.host, target.port) != (url.scheme, url.host, url.port):
+                    raise PanelOperationError("password_link_redirect")
+                url = target
+            else:
+                raise PanelOperationError("password_link_redirect")
+        if response.status_code != 200:
+            raise PanelOperationError("password_link_response", status=response.status_code)
+        login_form = re.search(
+            r"""name=["'](?:secret_textbox|password_textbox|username|password)["']""", response.text
         )
+        if url.params.get("force") == "1" or login_form:
+            return False
+        if "/admin/" in url.path:
+            return True
+        raise PanelOperationError("password_link_unverified", retryable=True)
 
     @writable_panel
     async def delete_admin(  # noqa: ANN001

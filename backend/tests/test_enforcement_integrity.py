@@ -74,10 +74,9 @@ def test_failed_password_clear_retries_only_failed_admins(tmp_path, monkeypatch)
         await s.commit()
         monkeypatch.setattr(enforcement, '_abort_if_admin_gone', AsyncMock(return_value={}))
         monkeypatch.setattr(enforcement, '_run_user_chunks', AsyncMock(return_value=(0, False)))
-        monkeypatch.setattr(enforcement, '_notify_lockout_failures', AsyncMock())
         calls = []
 
-        async def passwords(session, panel, admins, password):
+        async def passwords(session, panel, admins, password, **kwargs):
             calls.append(({a.admin_uuid for a in admins}, password))
             if len(calls) == 1:
                 return {'ok': 1, 'failed': 1, 'ok_uuids': ['child'], 'failed_uuids': ['root']}
@@ -436,7 +435,7 @@ def test_independently_frozen_child_is_left_alone_by_parent_restore(tmp_path):
 
         descendants = await enforcement._bundle(s, parent)
         independent = await enforcement._independently_restricted(s, parent, descendants)
-        assert independent == {"C"}       # owns a live action → excluded from the parent's restore
+        assert set(independent) == {"C"}       # owns a live action → excluded from the parent's restore
 
     _run(body, tmp_path, "indep.db")
 
@@ -452,7 +451,7 @@ def test_cascade_child_without_own_action_is_not_independent(tmp_path):
         await s.commit()
 
         descendants = await enforcement._bundle(s, parent)
-        assert await enforcement._independently_restricted(s, parent, descendants) == set()
+        assert await enforcement._independently_restricted(s, parent, descendants) == {}
 
     _run(body, tmp_path, "cascade2.db")
 
@@ -664,3 +663,103 @@ def test_storefront_works_normally_when_not_suspended(tmp_path, monkeypatch):
         assert wrote == [("pu", True)]
 
     _run(body, tmp_path, "sfok.db")
+
+
+def test_resume_legacy_parent_restore_repairs_frozen_child_before_users(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    async def body(s, _Session):
+        parent, child = await _seed_tree(s)
+        parent.enforcement_state = EnforcementState.enforced
+        child.enforcement_state = EnforcementState.frozen
+        child.max_users_snapshot = 50
+        child.max_active_users_snapshot = 50
+        s.add(EnforcementAction(
+            reseller_id=child.id, action=EnforcementActionType.freeze,
+            dry_run=False, status=EnforcementActionStatus.done,
+            snapshot={"limits": {"C": {"max_users": 50, "max_active_users": 50}}, "admins": ["C"]},
+        ))
+        combined = {"P": {"max_users": 100, "max_active_users": 100},
+                    "C": {"max_users": 50, "max_active_users": 50}}
+        restore = EnforcementAction(
+            reseller_id=parent.id, action=EnforcementActionType.restore,
+            dry_run=False, status=EnforcementActionStatus.partial,
+            snapshot={"limits": combined, "admins": ["P", "C"], "password_targets": [],
+                      "users": {"up": "P", "uc": "C"},
+                      "progress": _progress(phase="users", admins_done=["P"], users_done=["up"])},
+        )
+        s.add(restore)
+        await s.commit()
+        live = {"P": (100, 100), "C": (0, 0)}
+        writes = []
+
+        async def limits(self, panel, uid, mu, mau, **kwargs):
+            assert uid == "C"
+            live[uid] = (mu, mau)
+            writes.append("quota")
+
+        async def bulk(self, panel, ids, enabled, *, api_key=None):
+            assert ids == [2] and enabled and api_key == "C"
+            assert live["C"] == (0, 50)
+            writes.append("user")
+
+        from app.services.panel_client.admin_api import UserIdentity
+        monkeypatch.setattr(enforcement.AdminApiClient, "set_admin_limits", limits)
+        monkeypatch.setattr(enforcement.AdminApiClient, "bulk_set_users_enabled", bulk)
+        monkeypatch.setattr(enforcement.AdminApiClient, "get_user_identity", AsyncMock(return_value=UserIdentity(2, "C")))
+        monkeypatch.setattr(enforcement.AdminApiClient, "get_user", AsyncMock(return_value={"enable": True}))
+        result = await enforcement.process_enforcement_queue(s)
+        await s.refresh(restore)
+        await s.refresh(child)
+        assert result["done"] == 1 and writes == ["quota", "user"]
+        assert restore.affected_count == 2
+        assert child.enforcement_state == EnforcementState.frozen
+        assert (child.max_users_snapshot, child.max_active_users_snapshot) == (50, 50)
+
+    _run(body, tmp_path, "frozen-restore.db")
+
+
+def test_password_retries_have_durable_backoff_and_one_terminal_alert(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from sqlalchemy import true
+
+    from app.services import owner_notify
+
+    async def body(s, _Session):
+        parent, _child = await _seed_tree(s)
+        action = EnforcementAction(
+            reseller_id=parent.id, action=EnforcementActionType.restore,
+            dry_run=False, status=EnforcementActionStatus.planned,
+            snapshot={"users": {}, "admins": [], "password_targets": ["P"],
+                      "progress": _progress(phase="users")},
+        )
+        s.add(action)
+        await s.commit()
+        change = AsyncMock(side_effect=httpx.ReadTimeout("panel did not answer"))
+        notify = AsyncMock(return_value=True)
+        monkeypatch.setattr(enforcement.AdminApiClient, "set_admin_password", change)
+        monkeypatch.setattr(owner_notify, "notify_owner", notify)
+
+        assert (await enforcement.process_enforcement_queue(s))["partial"] == 1
+        await s.refresh(action)
+        first_deadline = action.snapshot["progress"]["retry_not_before"]
+        assert first_deadline >= int(dt.datetime.now(dt.timezone.utc).timestamp()) + 280
+        assert (await enforcement.process_enforcement_queue(s))["picked"] == 0
+        assert change.await_count == 1 and notify.await_count == 0
+
+        monkeypatch.setattr(enforcement, "_retry_due", true)
+        for _ in range(3):
+            assert (await enforcement.process_enforcement_queue(s))["partial"] == 1
+            assert notify.await_count == 0
+        assert (await enforcement.process_enforcement_queue(s))["failed"] == 1
+        assert change.await_count == 5
+        await s.refresh(action)
+        assert action.status == EnforcementActionStatus.failed
+        assert action.snapshot["progress"]["notification_attempted"] is True
+        assert notify.await_count == 1
+        await enforcement._notify_owner_failed(s, action)
+        assert notify.await_count == 1
+
+    _run(body, tmp_path, "password-backoff.db")

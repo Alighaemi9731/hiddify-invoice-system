@@ -219,14 +219,42 @@ async def enforcement_actions(
         p = (a.snapshot or {}).get("progress") if a.snapshot else None
         if not isinstance(p, dict):
             return None
+        missing = set(p.get("admins_missing") or [])
+        unknown = set(p.get("admins_zero_capture") or [])
+        errors = [
+            value
+            for key in ("password_errors", "admins_failed", "users_failed")
+            for value in (p.get(key) or {}).values()
+            if isinstance(value, str)
+        ]
+        codes = set()
+        if unknown:
+            codes.add("unknown_limits")
+        if any("active_user_limit_reached" in e for e in errors):
+            codes.add("active_user_limit")
+        if any("password_extension_unavailable" in e or "password_legacy_clear_unverified" in e for e in errors):
+            codes.add("password_extension")
+        if any(e.endswith(("HTTP 401)", "HTTP 403)")) or e == "panel_authentication_failed" for e in errors):
+            codes.add("panel_auth")
+        if not codes and a.status.value == "failed":
+            codes.add("operation_incomplete")
         return {
             "phase": p.get("phase"),
             "users_done": len(p.get("users_done") or []),
             "users_missing": len(p.get("users_missing") or []),
             "users_failed": len(p.get("users_failed") or {}),
+            "users_policy_skipped": len(p.get("users_policy_skipped") or []),
             "admins_done": len(p.get("admins_done") or []),
-            "admins_missing": len(p.get("admins_missing") or []),
+            "admins_missing": len(missing),
             "admins_failed": len(p.get("admins_failed") or {}),
+            "limits_changed": len(set(p.get("admins_done") or []) - missing - unknown),
+            "limits_unknown": len(unknown),
+            "login_done": len(p.get("password_admins_done") or []),
+            "login_unchanged": len(p.get("password_admins_unchanged") or []),
+            "login_missing": len(p.get("password_admins_missing") or []),
+            "login_failed": len(p.get("password_admins_failed") or []),
+            "reason_codes": sorted(codes),
+            "retry_not_before": p.get("retry_not_before") if a.status.value == "partial" else None,
         }
 
     return [

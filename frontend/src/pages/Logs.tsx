@@ -9,7 +9,7 @@ import { getDeliveryLog, getEnforcementActions } from "../api/client";
 import { DataState } from "../components/DataState";
 import { TablePager } from "../components/TablePager";
 import SegmentedTabs from "../components/SegmentedTabs";
-import { fmtDate } from "../format";
+import { fmtDate, fmtDateTime, fmtNum } from "../format";
 import { TABLE_SCROLL_BOUND } from "../themeTokens";
 
 const DELIV_STATUS: any = { sent: ["ارسال‌شده", "success"], failed: ["ناموفق", "error"], blocked: ["مسدود", "error"], unmatched: ["بدون ربات", "warning"] };
@@ -23,7 +23,56 @@ const ENF_STATUS: any = {
   failed: ["ناموفق", "error"],
   reverted: ["بازگردانده", "warning"],
 };
-const ACTION_FA: any = { disable_users: "مسدودسازی کاربران و سقف‌ها", restore: "بازگردانی" };
+const ACTION_FA: Record<string, string> = {
+  disable_users: "مسدودسازی",
+  restore: "بازگردانی",
+  freeze: "توقف ساخت کاربر",
+  delete_admin: "حذف آبشاری",
+};
+const REASON_FA: Record<string, string> = {
+  unknown_limits: "سقف قبلی نیاز به بررسی دارد",
+  active_user_limit: "سقف کاربران فعال در پنل کافی نیست",
+  password_extension: "افزونهٔ تغییر رمز پنل نیاز به بررسی دارد",
+  panel_auth: "پنل درخواست را به دلیل مجوز دسترسی رد کرد",
+  operation_incomplete: "عملیات نیاز به بررسی دارد",
+};
+
+const ENFORCEMENT_COUNTS = [
+  ["users_failed", "کاربر با وضعیت تأییدنشده"],
+  ["users_missing", "کاربر غایب یا جابه‌جاشده"],
+  ["users_policy_skipped", "کاربر دارای محدودیت مستقل"],
+  ["limits_changed", "سقف تأییدشده"],
+  ["admins_failed", "سقف تأییدنشده"],
+  ["admins_missing", "ادمین غایب در مرحلهٔ سقف"],
+  ["limits_unknown", "سقف نامعلوم"],
+  ["login_done", "تغییر لینک ورود تأییدشده"],
+  ["login_unchanged", "لینک ورود از قبل در وضعیت مورد انتظار"],
+  ["login_failed", "لینک ورود تأییدنشده"],
+  ["login_missing", "ادمین غایب در مرحلهٔ ورود"],
+] as const;
+
+function EnforcementDetails({ progress }: {
+  progress?: Record<string, number | string | string[] | null> | null;
+}) {
+  if (!progress) return null;
+  const counts = ENFORCEMENT_COUNTS.flatMap(([key, label]) => {
+    const n = progress[key];
+    return typeof n === "number" && n > 0 ? [`${fmtNum(n)} ${label}`] : [];
+  });
+  const reasons = Array.isArray(progress.reason_codes)
+    ? progress.reason_codes.map(code => REASON_FA[code]).filter(Boolean)
+    : [];
+  const retry = progress.retry_not_before;
+  return (
+    <Box sx={{ mt: 0.5, color: "text.secondary", overflowWrap: "anywhere" }}>
+      {counts.map(count => <Box key={count}>{count}</Box>)}
+      {reasons.map(reason => <Box key={reason}>{reason}</Box>)}
+      {typeof retry === "number" && (
+        <Box>تلاش بعدی پس از {fmtDateTime(new Date(retry * 1000).toISOString())}</Box>
+      )}
+    </Box>
+  );
+}
 
 export default function Logs() {
   const [tab, setTab] = useState(0);
@@ -100,9 +149,15 @@ export default function Logs() {
                   return (
                     <TableRow key={a.id} hover>
                       <TableCell>{a.reseller_name || "—"}</TableCell>
-                      <TableCell>{ACTION_FA[a.action] || a.action}{a.dry_run ? " (آزمایشی)" : ""}</TableCell>
-                      <TableCell><Chip size="small" color={color} label={lbl} /></TableCell>
-                      <TableCell>{a.affected_count}</TableCell>
+                      <TableCell>
+                        {ACTION_FA[a.action] || a.action}{a.dry_run ? " (آزمایشی)" : ""}
+                        <Box sx={{ color: "text.secondary" }}>عملیات {fmtNum(a.id)}</Box>
+                      </TableCell>
+                      <TableCell sx={{ verticalAlign: "top" }}>
+                        <Chip size="small" color={color} label={lbl} />
+                        <EnforcementDetails progress={a.progress} />
+                      </TableCell>
+                      <TableCell>{fmtNum(a.affected_count)}</TableCell>
                       <TableCell>{fmtDate(a.created_at)}</TableCell>
                     </TableRow>
                   );

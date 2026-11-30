@@ -57,6 +57,7 @@ async def _seed(s, *, still_seen: bool = False, owner_of_user: str = "SUB"):
     from app.services import settings_service
 
     await settings_service.set_value(s, "enforcement_enabled", True)
+    await settings_service.set_value(s, "enforcement_admin_lockout_enabled", False)
     s.add(Panel(id=1, key="s7", host="h", proxy_path_enc="x", owner_uuid="owner",
                 status=PanelStatus.ok, last_synced_at=NOW))
     parent = Reseller(panel_id=1, admin_uuid="PARENT", name="Parent", parent_admin_uuid="owner",

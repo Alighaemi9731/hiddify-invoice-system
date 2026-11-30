@@ -37,6 +37,7 @@ def _run(coro_fn, tmp_path, name):
 
 async def _seed(s):
     await settings_service.set_value(s, "enforcement_enabled", True)
+    await settings_service.set_value(s, "enforcement_admin_lockout_enabled", False)
     s.add(Panel(id=1, key="p", host="h", proxy_path_enc="x", owner_uuid="o"))
     r = Reseller(panel_id=1, admin_uuid="A", name="R", panel_max_users=10,
                  panel_max_active_users=10, enforcement_state=EnforcementState.active)

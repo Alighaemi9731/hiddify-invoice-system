@@ -37,13 +37,15 @@ from app.core.config import settings
 from app.services.invoice_state import InvoiceStateError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# Transport access logs include private panel paths and UUID login credentials.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("app")
 
 # In-app error tracking: fingerprint + persist every ERROR/exception for /health and the
 # owner's daily digest. Installed after basicConfig so it's an ADDITIONAL root handler.
 from app.core import errortrack  # noqa: E402
 
-errortrack.install("backend")
+errortrack.install("scheduler" if settings.run_scheduler else "backend")
 
 
 @asynccontextmanager

@@ -40,7 +40,7 @@ def _stub_panel_password_writes(monkeypatch):
     # These simulations cover limits/users/races; all panel I/O must be stubbed.
     from app.services import enforcement
 
-    async def set_password(self, panel, admin_uuid, password, *, api_key=None):
+    async def set_password(self, panel, admin_uuid, password, **kwargs):
         return None
 
     monkeypatch.setattr(enforcement.AdminApiClient, "set_admin_password", set_password)

@@ -31,9 +31,21 @@ path, credential, worker restart or panel upgrade.
 
 Bulk JSON mutations require a UUID obtained from a fresh per-target read in this client
 pass. Each UUID, numeric id and exact owning admin is checked again before the write.
-No full-panel id-map fallback is used. Count and per-user readback are both required;
-an uncertain response remains a failure eligible for reconciliation. Existing queues
+No full-panel id-map fallback is used. Per-user readback is required, including when
+the write response times out or gives an inconclusive count. Existing queues
 continue to carry their original UUID targets and resolve numeric ids anew each pass.
+
+Password operations distinguish a missing target from an unavailable extension. A v14
+target 404 requires both a valid capability response and confirmation from the owner
+admin API. Login verification uses a fresh session and keeps redirects on the panel
+origin. Suspension records a password write intent for an open UUID link, and restore
+uses that suspension's scope. An account's pre-existing password is preserved.
+
+Enforcement stores quota recovery values before applying a restriction and verifies
+the panel's applied values. When a parent is restored, a child with a separate
+creation freeze keeps its creation cap at zero and regains its previous active cap.
+An independent full suspension retains its restrictions. Missing recovery values are
+reported in the enforcement history and the terminal alert.
 
 Admin capacity changes verify the live parent before using the configured owner identity.
 This permits agent parents to manage their own children through existing authorized
