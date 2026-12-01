@@ -8,9 +8,9 @@ os.environ.setdefault("SECRET_KEY", "k")
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
-from app.api.resellers import _usage_counts  # noqa: E402
 from app.core.db import Base  # noqa: E402
 from app.models import EndUserSnapshot, Panel, Reseller  # noqa: E402
+from app.services.admin_capacity import user_counts  # noqa: E402
 
 
 def _run(body):
@@ -59,7 +59,7 @@ def test_subtree_counts_all_users_case_insensitive_per_panel():
         s.add_all(_users(p2.id, "A-UUID", 7, 4))
         await s.commit()
 
-        counts = await _usage_counts(s, None)
+        counts = await user_counts(s)
         # A = own(2) + B(3) + C(5) = 10 total; active = 1+3+2 = 6  (inactive ARE counted in total)
         assert counts[(p1.id, "A-UUID")] == (10, 6)
         assert counts[(p1.id, "B-UUID")] == (8, 5)     # B + C
@@ -69,7 +69,7 @@ def test_subtree_counts_all_users_case_insensitive_per_panel():
         assert counts[(p2.id, "A-UUID")] == (7, 4)
 
         # Scoped to one panel returns the same p1 numbers.
-        scoped = await _usage_counts(s, p1.id)
+        scoped = await user_counts(s, {p1.id})
         assert scoped[(p1.id, "A-UUID")] == (10, 6)
         assert (p2.id, "A-UUID") not in scoped
     _run(body)
@@ -97,7 +97,7 @@ def test_owner_capacity_bar_ignores_deleted_but_retained_users():
                                   enable=True, is_active=True,
                                   last_synced_at=synced - dt.timedelta(days=2)))
         await s.commit()
-        counts = await _usage_counts(s, None)
+        counts = await user_counts(s)
         assert counts[(1, "A")] == (2, 2), "retained deleted users inflated the capacity bar"
     _run(body)
 
@@ -109,6 +109,6 @@ def test_usage_counts_fail_open_when_panel_never_synced():
         s.add(Reseller(panel_id=1, admin_uuid="A", name="A", parent_admin_uuid="o"))
         s.add_all(_users(1, "A", 4, 2))
         await s.commit()
-        counts = await _usage_counts(s, None)
+        counts = await user_counts(s)
         assert counts[(1, "A")] == (4, 2)
     _run(body)

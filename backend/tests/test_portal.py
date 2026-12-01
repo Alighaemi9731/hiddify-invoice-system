@@ -27,7 +27,7 @@ from app.core.security import (  # noqa: E402
     decode_token,
     get_current_subject,
 )
-from app.models import Invoice, Panel, Payment, Reseller  # noqa: E402
+from app.models import EndUserSnapshot, Invoice, Panel, Payment, Reseller  # noqa: E402
 from app.models.enums import InvoiceStatus, PaymentMethod, PaymentStatus  # noqa: E402
 from app.services import settings_service  # noqa: E402
 
@@ -546,12 +546,34 @@ def test_sub_can_add_admin(monkeypatch):
 
 
 def test_capacity_and_request(monkeypatch):
+    from app.services import reseller_report
+
     async def body(s):
-        ali, _sara, _other = await _seed_with_sub(s)
+        ali, sara, other = await _seed_with_sub(s)
+        panel = await s.get(Panel, ali.panel_id)
+        synced = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        panel.last_synced_at = synced
+        s.add_all([
+            EndUserSnapshot(panel_id=panel.id, user_uuid="live-own", added_by_uuid="A",
+                            last_synced_at=synced, enable=False),
+            EndUserSnapshot(panel_id=panel.id, user_uuid="live-sub", added_by_uuid="S",
+                            last_synced_at=synced),
+            EndUserSnapshot(panel_id=panel.id, user_uuid="old-own", added_by_uuid="A",
+                            last_synced_at=synced - dt.timedelta(days=1)),
+            EndUserSnapshot(panel_id=panel.id, user_uuid="deleted-sub", added_by_uuid="S",
+                            last_synced_at=synced, panel_deleted=True),
+            EndUserSnapshot(panel_id=panel.id, user_uuid="live-other", added_by_uuid=other.admin_uuid,
+                            last_synced_at=synced),
+        ])
+        await s.commit()
         ctx_a = await get_current_reseller(create_portal_session_token(111), s)
         cap = await portal.capacity(ctx=ctx_a, session=s)
         assert len(cap) == 1 and cap[0]["reseller_id"] == ali.id
-        assert cap[0]["max"] == 500 and cap[0]["used"] == 0
+        assert cap[0]["max"] == 500 and cap[0]["used"] == 2
+        (sub,) = await portal.subs(ctx=ctx_a, session=s)
+        assert (sub["users"], sub["enabled_users"]) == (1, 1)
+        # The financial report still sees records retained for billing.
+        assert (await reseller_report.node_report(s, ali, months=1))["total_users"] == 4
 
         # request for a reseller not owned by the caller → 404
         with pytest.raises(HTTPException) as ei:
@@ -565,7 +587,8 @@ def test_capacity_and_request(monkeypatch):
                 portal.CapacityRequestBody(reseller_id=ali.id, amount=100), ctx=ctx_a, session=s)
         assert down.value.status_code == 503
 
-        async def _ok(*a, **k):
+        async def _ok(session, text, **kwargs):
+            assert "ظرفیتِ فعلی: 2/500" in text
             return True
         monkeypatch.setattr("app.services.owner_notify.notify_owner", _ok)
         out = await portal.capacity_request(

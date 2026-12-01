@@ -35,14 +35,15 @@ from app.core.portal_auth import (
 from app.core.security import require_secure_transport
 from app.models import Invoice, Panel, Payment, PortalLoginNonce, Reseller
 from app.models.enums import InvoiceStatus
-from app.services import invoice_pdf as invoice_pdf_service
 from app.services import (
+    admin_capacity,
     issuance,
     owner_notify,
     payment_methods,
     payments,
     reseller_report,
 )
+from app.services import invoice_pdf as invoice_pdf_service
 from app.services.periods import current_month, parse_period
 
 # Receipt upload safety cap (matches a phone screenshot; refuse anything larger).
@@ -506,9 +507,9 @@ async def subs(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
 ) -> list[dict]:
-    """The caller's DIRECT sub-resellers across all their roots, each with usage/cap/status (the
-    same `node_report` the bot uses)."""
+    """The caller's direct sub-resellers with current capacity and monthly sales."""
     pmap = await _panel_keys(session, {r.panel_id for r in ctx.resellers})
+    counts = await admin_capacity.user_counts(session, set(pmap))
     out = []
     for root in ctx.resellers:
         # Load the panel's reseller list ONCE per root and derive both the children and
@@ -522,6 +523,7 @@ async def subs(
             if r.parent_admin_uuid == root.admin_uuid
         ]
         for sub in children:
+            total, active = counts.get((sub.panel_id, sub.admin_uuid), (0, 0))
             rep = await reseller_report.node_report(
                 session, sub, months=6, _panel_resellers=panel_resellers
             )
@@ -531,9 +533,7 @@ async def subs(
                 "id": sub.id, "name": sub.name,
                 "panel_key": pmap[sub.panel_id].key if sub.panel_id in pmap else "?",
                 "parent_name": root.name,
-                "users": rep["total_users"], "enabled_users": rep["enabled_users"],
-                # created-users-of-subtree (rep["total_users"]) over the sub's panel quota — matches
-                # the owner panel's capacity meter (replaces the meaningless active/total ratio).
+                "users": total, "enabled_users": active,
                 "max_users": sub.panel_max_users,
                 "can_add_admin": sub.can_add_admin,
                 "enforcement_state": rep["enforcement_state"],
@@ -990,7 +990,6 @@ async def sub_bump_limits(
         raise HTTPException(404, "Sub-reseller not found")
     if not (0 < body.amount <= 5000):
         raise HTTPException(400, "مقدار باید بین ۱ تا ۵۰۰۰ باشد.")
-    from app.services import admin_capacity
 
     try:
         new_mu, new_mau = await admin_capacity.bump_limits(session, sub, body.amount)
@@ -1014,7 +1013,6 @@ async def sub_can_add_admin(
     sub = await session.get(Reseller, sub_id)
     if sub is None or not await _owns_sub(session, ctx, sub):
         raise HTTPException(404, "Sub-reseller not found")
-    from app.services import admin_capacity
 
     try:
         await admin_capacity.set_can_add_admin(session, sub, body.enabled)
@@ -1029,16 +1027,16 @@ async def capacity(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
 ) -> list[dict]:
-    """How full each of the caller's OWN reseller quotas is — created users (whole subtree) over the
-    panel max_users, same definition as the owner panel's capacity meter."""
+    """Current panel users across each caller-owned reseller's subtree, over its quota."""
     pmap = await _panel_keys(session, {r.panel_id for r in ctx.resellers})
+    counts = await admin_capacity.user_counts(session, set(pmap))
     out = []
     for r in ctx.resellers:
-        rep = await reseller_report.node_report(session, r, months=1)
+        used, _ = counts.get((r.panel_id, r.admin_uuid), (0, 0))
         out.append({
             "reseller_id": r.id, "name": r.name,
             "panel_key": pmap[r.panel_id].key if r.panel_id in pmap else "?",
-            "used": rep["total_users"], "max": r.panel_max_users,
+            "used": used, "max": r.panel_max_users,
             "can_add_admin": r.can_add_admin,
         })
     return out
@@ -1062,7 +1060,8 @@ async def capacity_request(
     r = next(x for x in ctx.resellers if x.id == body.reseller_id)
     pmap = await _panel_keys(session, {r.panel_id})
     panel = pmap.get(r.panel_id)
-    rep = await reseller_report.node_report(session, r, months=1)
+    counts = await admin_capacity.user_counts(session, {r.panel_id})
+    used, _ = counts.get((r.panel_id, r.admin_uuid), (0, 0))
     name = _html.escape(r.name or str(ctx.chat_id))
     max_txt = str(r.panel_max_users) if r.panel_max_users is not None else "∞"
     amount_txt = (
@@ -1073,7 +1072,7 @@ async def capacity_request(
         "📈 درخواستِ افزایشِ ظرفیت (از پنلِ وب)\n"
         f"نماینده: <a href='tg://user?id={ctx.chat_id}'>{name}</a> (id: <code>{ctx.chat_id}</code>)\n"
         f"پنل: {_html.escape(panel.key if panel else '—')}\n"
-        f"ظرفیتِ فعلی: {rep['total_users']}/{max_txt}{amount_txt}{note_txt}"
+        f"ظرفیتِ فعلی: {used}/{max_txt}{amount_txt}{note_txt}"
     )
     from app.bot import keyboards as kb
 
