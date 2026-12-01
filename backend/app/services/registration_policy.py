@@ -7,14 +7,13 @@ from collections import defaultdict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import EnforcementAction, Invoice, Panel, Reseller
+from app.models import EnforcementAction, Panel, Reseller
 from app.models.enums import (
     EnforcementActionType,
     EnforcementState,
-    InvoiceStatus,
     PanelStatus,
 )
-from app.services import invoice_state, issuance, periods, settings_service
+from app.services import issuance, settings_service
 from app.services.invoice_engine import select_billable_roots
 from app.services.job_lock import session_lock
 
@@ -36,16 +35,7 @@ async def blocking(
 
 
 async def financial_blocking(session: AsyncSession, reseller: Reseller) -> bool:
-    cfg = await issuance.schedule_days(session)
-    today = periods.today()
-    invoices = (await session.scalars(select(Invoice).where(
-        Invoice.reseller_id == reseller.id, Invoice.status.in_(invoice_state.OWED),
-    ))).all()
-    return any((not inv.deferred_until or inv.deferred_until <= today) and (
-        inv.status == InvoiceStatus.enforced or (
-            (anchor := issuance.collection_anchor(inv)) is not None
-            and (today - anchor).days >= cfg["enforcement_day"]
-        )) for inv in invoices)
+    return await issuance.has_enforcement_debt(session, reseller.id)
 
 
 async def only_registration_suspension(session: AsyncSession, reseller: Reseller) -> bool:

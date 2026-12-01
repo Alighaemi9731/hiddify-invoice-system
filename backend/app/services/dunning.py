@@ -266,12 +266,13 @@ async def _run_dunning_impl(session: AsyncSession, *, now: dt.datetime | None = 
                 inv.status = InvoiceStatus.overdue
                 await financial_archive.record(session, inv, reseller=reseller)
                 await session.commit()
-            if days >= de and reseller.enforcement_state == EnforcementState.enforced:
+            enforcement_due = issuance.enforcement_due(anchor, today, de)
+            if enforcement_due and reseller.enforcement_state == EnforcementState.enforced:
                 # A registration-only suspension may acquire an independent debt reason later.
                 inv.status = InvoiceStatus.enforced
                 await financial_archive.record(session, inv, reseller=reseller)
                 await session.commit()
-            if days >= de and reseller.enforcement_state in (EnforcementState.active, EnforcementState.frozen):
+            if enforcement_due and reseller.enforcement_state in (EnforcementState.active, EnforcementState.frozen):
                 # A live enforcement flips enforcement_state away from `active`, so it's
                 # naturally skipped next run. A DRY-RUN doesn't change state, so without a
                 # guard it would log a fresh EnforcementAction every single day. In

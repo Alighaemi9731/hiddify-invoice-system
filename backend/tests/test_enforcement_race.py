@@ -61,7 +61,7 @@ def _run(coro_fn, tmp_path, name):
     asyncio.run(go())
 
 
-def _invoice(reseller_id, *, label, status=InvoiceStatus.sent, sent_days_ago=5):
+def _invoice(reseller_id, *, label, status=InvoiceStatus.sent, sent_days_ago=40):
     y, m = (int(x) for x in label.split("-"))
     start = dt.date(y, m, 1)
     end = dt.date(y + (m // 12), (m % 12) + 1, 1) - dt.timedelta(days=1)
@@ -178,6 +178,9 @@ def test_finalize_skips_enforced_stamp_when_invoice_paid(tmp_path, monkeypatch):
 
     async def body(s, Session):
         r, inv = await _seed_suspend(s, n_users=2)
+        fresh = _invoice(r.id, label="2026-04", sent_days_ago=2)
+        s.add(fresh)
+        await s.commit()
         await enforcement.queue_enforcement(s, r, invoice_id=inv.id, dry_run=False)
 
         async def fake_user_id(self, panel, user_uuid, *, api_key=None):

@@ -94,7 +94,7 @@ def test_enforcement_completes_in_one_tick(tmp_path, monkeypatch):
         for i in range(3):
             s.add(EndUserSnapshot(panel_id=1, user_uuid=f"u{i}", name=f"u{i}",
                                   added_by_uuid="A", enable=True))
-        invoice = _invoice(r.id, label="2026-03", sent_days_ago=5)
+        invoice = _invoice(r.id, label="2026-03", sent_days_ago=40)
         s.add(invoice)
         await s.commit()
 
@@ -360,7 +360,7 @@ def test_restore_cancels_partial_disable_and_only_undoes_completed_work(
         for i in range(3):
             s.add(EndUserSnapshot(panel_id=1, user_uuid=f"u{i}", name=f"u{i}",
                                   added_by_uuid="A", enable=True))
-        invoice = _invoice(r.id, label="2026-04", sent_days_ago=5)
+        invoice = _invoice(r.id, label="2026-04", sent_days_ago=40)
         s.add(invoice)
         await s.commit()
 
@@ -443,24 +443,28 @@ def test_dunning_queues_live_enforcement_instead_of_blocking(tmp_path):
     from app.services import dunning, settings_service
 
     async def body(s):
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime(2026, 12, 1, 6, 30, tzinfo=dt.timezone.utc)
         await settings_service.set_value(s, "enforcement_enabled", True)
-        # Pin the day-counts this 5-day-old invoice is written against (the shipped
-        # defaults are longer): warning and cutoff both land on D+5.
-        await settings_service.set_value(s, "warning_day", 5)
-        await settings_service.set_value(s, "enforcement_day", 5)
+        await settings_service.set_value(s, "warning_day", 15)
+        await settings_service.set_value(s, "enforcement_day", 30)
         s.add(Panel(id=1, key="p", host="h", proxy_path_enc="x", owner_uuid="owner"))
         r = Reseller(panel_id=1, admin_uuid="A", name="R", bot_chat_id=123,
                      enforcement_state=EnforcementState.active)
         s.add(r)
         await s.flush()
-        s.add(_invoice(r.id, label="2026-03", sent_days_ago=5))
+        invoice = _invoice(r.id, label="2026-10")
+        invoice.sent_at = now - dt.timedelta(days=29)
+        s.add(invoice)
         s.add(EndUserSnapshot(panel_id=1, user_uuid="u1", name="u1", added_by_uuid="A",
                               enable=True))
         await s.commit()
 
         res = await dunning.run_dunning(s, now=now)
         assert res["warning"] == 1
+        assert res["enforcement_queued"] == 0
+        assert invoice.status == InvoiceStatus.overdue
+
+        res = await dunning.run_dunning(s, now=now + dt.timedelta(days=1))
         assert res["enforcement_queued"] == 1
         assert res["enforced"] == 0
         await s.refresh(r)
@@ -551,6 +555,70 @@ def test_completed_restore_moves_enforced_invoice_back_to_overdue(tmp_path, monk
         assert r.enforcement_state == EnforcementState.active
 
     _run(body, tmp_path, "restore_invoice_status.db")
+
+
+@pytest.mark.parametrize("resolution", ["payment", "cancel", "defer"])
+@pytest.mark.parametrize("other_invoice_age", [2, 30])
+def test_financial_resolution_restores_only_without_suspension_age_debt(
+    tmp_path, monkeypatch, resolution, other_invoice_age,
+):
+    from app.api import invoices
+    from app.schemas.invoice import InvoiceDefer
+    from app.services import enforcement, periods, settings_service
+
+    async def body(s):
+        await settings_service.set_value(s, "warning_day", 15)
+        await settings_service.set_value(s, "enforcement_day", 30)
+        s.add(Panel(id=1, key="p", host="h", proxy_path_enc="x", owner_uuid="owner"))
+        reseller = Reseller(panel_id=1, admin_uuid="A", name="R",
+                            enforcement_state=EnforcementState.enforced,
+                            max_users_snapshot=100, max_active_users_snapshot=100)
+        s.add(reseller)
+        await s.flush()
+        trigger = _invoice(reseller.id, label="2026-10", status=InvoiceStatus.enforced, sent_days_ago=40)
+        other = _invoice(reseller.id, label="2026-11", status=InvoiceStatus.enforced,
+                         sent_days_ago=other_invoice_age)
+        s.add_all([trigger, other])
+        await s.flush()
+        source = EnforcementAction(
+            reseller_id=reseller.id, invoice_id=trigger.id,
+            action=EnforcementActionType.disable_users, dry_run=False,
+            status=EnforcementActionStatus.done,
+            snapshot={"admins": ["A"], "limits": {"A": {"max_users": 100, "max_active_users": 100}}},
+        )
+        s.add(source)
+        await s.commit()
+
+        if resolution == "payment":
+            await invoices.mark_paid(trigger.id, session=s)
+        elif resolution == "cancel":
+            await invoices.cancel(trigger.id, session=s)
+        else:
+            await invoices.defer_invoice(trigger.id, InvoiceDefer(deferred_until=periods.today()), session=s)
+
+        restores = list(await s.scalars(select(EnforcementAction).where(
+            EnforcementAction.action == EnforcementActionType.restore,
+        )))
+        if other_invoice_age == 30:
+            assert restores == []
+            assert reseller.enforcement_state == EnforcementState.enforced
+            return
+
+        assert len(restores) == 1
+        assert restores[0].snapshot["source_action_id"] == source.id
+
+        async def fake_set_limits(self, panel, admin_uuid, mu, mau, api_key=None):
+            assert (admin_uuid, mu, mau) == ("A", 100, 100)
+
+        monkeypatch.setattr(enforcement.AdminApiClient, "set_admin_limits", fake_set_limits)
+        result = await enforcement.process_enforcement_queue(s, action_limit=1)
+        assert result["done"] == 1
+        await s.refresh(other)
+        await s.refresh(reseller)
+        assert other.status == InvoiceStatus.sent
+        assert reseller.enforcement_state == EnforcementState.active
+
+    _run(body, tmp_path, "financial_resolution.db")
 
 
 def test_enforcement_never_zeros_limits_without_a_restore_snapshot(tmp_path, monkeypatch):

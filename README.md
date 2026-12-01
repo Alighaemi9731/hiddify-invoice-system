@@ -70,7 +70,9 @@ all money is Toman with live crypto conversion.
 ### Enforcement (dunning)
 - Configurable D+3 / D+5 / D+10 / D+30 reminder → warning → suspension timeline per issued,
   unpaid invoice, including undelivered invoices. Collection starts at issuance and
-  is re-anchored when the owner grants a payment deadline; Telegram delivery is separate.
+  is re-anchored when the owner grants a payment deadline. Once the debt that reached the
+  suspension date is resolved, a newer unpaid invoice keeps its own grace period and service is
+  restored. Telegram delivery is separate.
 - Suspension and restore are **durable queue actions** processed in bounded, resumable
   chunks using Hiddify's native bulk operations — safe at thousands-of-users scale, with
   snapshots of prior limits for exact restore. `enforcement_enabled=false` selects

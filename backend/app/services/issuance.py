@@ -27,6 +27,28 @@ async def schedule_days(session: AsyncSession) -> dict[str, int]:
             for k, default in (("warning_day", 10), ("enforcement_day", 30))}
 
 
+def enforcement_due(anchor: dt.date, today: dt.date, days: int) -> bool:
+    return (today - anchor).days >= days
+
+
+async def has_enforcement_debt(
+    session: AsyncSession, reseller_id: int, *, exclude_invoice_ids: set[int] | None = None,
+) -> bool:
+    """Whether any issued, unpaid invoice has reached its financial suspension date."""
+    threshold = await settings_service.get(session, "enforcement_day", 30)
+    days = int(threshold) if threshold is not None else 30
+    today = periods.today()
+    query = select(Invoice).where(Invoice.reseller_id == reseller_id, Invoice.status.in_(invoice_state.OWED))
+    if exclude_invoice_ids:
+        query = query.where(Invoice.id.not_in(exclude_invoice_ids))
+    # Queue sessions can keep instances across commits while another session pays or defers an invoice.
+    invoices = await session.scalars(query.execution_options(populate_existing=True))
+    return any(
+        (anchor := collection_anchor(inv)) is not None and enforcement_due(anchor, today, days)
+        for inv in invoices
+    )
+
+
 def dates(inv: Invoice, cfg: dict[str, int]) -> dict:
     anchor = collection_anchor(inv)
     if inv.status not in invoice_state.OWED or anchor is None:

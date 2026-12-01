@@ -192,7 +192,7 @@ def test_defer_only_moves_the_dunning_clock_not_the_right_to_pay(tmp_path):
     cycle on it. This test pins BOTH halves so a future change can't fix one and break the other.
     """
     async def body(s):
-        from app.services import enforcement
+        from app.services import issuance
 
         r = await _seed(s)
         tomorrow = tehran_today() + dt.timedelta(days=1)
@@ -209,6 +209,6 @@ def test_defer_only_moves_the_dunning_clock_not_the_right_to_pay(tmp_path):
         assert inv.status in (InvoiceStatus.sent, InvoiceStatus.overdue, InvoiceStatus.enforced)
         # Half 2 — the enforcement clock DOES respect the deadline: nothing is due yet, so a
         # queued suspension re-checking debt at execution time must find none.
-        assert await enforcement._has_due_invoice(s, r.id) is False
+        assert await issuance.has_enforcement_debt(s, r.id) is False
 
     _run(body, tmp_path, "b5.db")

@@ -58,7 +58,7 @@ def _invoice(reseller_id):
         reseller_id=reseller_id, panel_id=1, period_start=dt.date(2026, 3, 1),
         period_end=dt.date(2026, 3, 31), period_label="2026-03", usage_gb=10,
         amount_toman=10000, amount_usdt=1, status=InvoiceStatus.sent,
-        sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=5),
+        sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=40),
     )
 
 

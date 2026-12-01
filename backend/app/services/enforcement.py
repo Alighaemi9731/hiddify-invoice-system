@@ -34,7 +34,7 @@ from app.models.enums import (
     EnforcementActionType,
     EnforcementState,
 )
-from app.services import settings_service
+from app.services import issuance, settings_service
 from app.services.invoice_engine import build_children_map, collect_descendants
 from app.services.panel_client.admin_api import (
     AdminApiClient,
@@ -355,24 +355,6 @@ def _progress(snapshot: dict | None) -> dict:
     p.setdefault("admins_missing", [])
     p.setdefault("phase", "users")
     return p
-
-
-async def _has_due_invoice(session: AsyncSession, reseller_id: int) -> bool:
-    """Re-check debt at execution time so a stale queue item cannot suspend a paid reseller."""
-    from app.models import Invoice
-    from app.models.enums import InvoiceStatus
-
-    owed = (InvoiceStatus.sent, InvoiceStatus.overdue, InvoiceStatus.enforced)
-    today = tehran_today()
-    invoices = (
-        await session.execute(
-            select(Invoice).where(
-                Invoice.reseller_id == reseller_id,
-                Invoice.status.in_(owed),
-            )
-        )
-    ).scalars().all()
-    return any(not (inv.deferred_until and inv.deferred_until > today) for inv in invoices)
 
 
 async def _stamp_invoices_enforced(session: AsyncSession, reseller: Reseller) -> int:
@@ -1341,7 +1323,7 @@ async def reassert_enforced(session: AsyncSession, *, limit: int = 50, registrat
             await session.commit()
             out["restamped"] += restamped
         from app.services import registration_policy
-        if not await _has_due_invoice(session, reseller.id) and not await registration_policy.blocking(session, reseller):
+        if not await issuance.has_enforcement_debt(session, reseller.id) and not await registration_policy.blocking(session, reseller):
             continue
         descendants = await _bundle(session, reseller)
         admin_uuids = {d.admin_uuid for d in descendants}
@@ -1391,6 +1373,7 @@ async def queue_restore(
     *,
     require_no_due: bool = False,
     reason: str = "manual",
+    expected_source_id: int | None = None,
 ) -> EnforcementAction | None:
     """Queue an exact, resumable restore and cancel any still-running suspension."""
     from app.services import registration_policy
@@ -1428,6 +1411,10 @@ async def queue_restore(
         )
     ).scalar_one_or_none()
     if existing is not None:
+        if require_no_due and existing.invoice_id is None:
+            return None
+        if expected_source_id is not None and (existing.snapshot or {}).get("source_action_id") != expected_source_id:
+            return None
         if existing.status == EnforcementActionStatus.failed:
             snap = existing.snapshot or {}
             prog = _progress(snap)
@@ -1480,6 +1467,12 @@ async def queue_restore(
     # real limits destroyed. So the SOURCE is the newest action that actually carries limits; every
     # NEWER re-assert is ABSORBED instead, contributing the users it disabled to this restore.
     source = next((a for a in candidates if not _is_reassert(a)), None)
+    # Invoice events can release a financial suspension, but cannot undo a manual freeze
+    # or suspension. An operator can still explicitly restore those using the same queue.
+    if require_no_due and (source is None or source.invoice_id is None):
+        return None
+    if expected_source_id is not None and (source is None or source.id != expected_source_id):
+        return None
     absorbed: list[EnforcementAction] = []
     if source is None:
         source = candidates[0]  # only re-asserts survive (source pruned) → snapshot fallback below
@@ -1724,7 +1717,7 @@ async def _automatic_restriction_resolved(
         return False
     if (action.snapshot or {}).get("restriction_reason") == "registration":
         return not await registration_policy.financial_blocking(session, reseller)
-    return action.invoice_id is not None and not await _has_due_invoice(session, reseller.id)
+    return action.invoice_id is not None and not await issuance.has_enforcement_debt(session, reseller.id)
 
 
 async def _process_enforcement_action(
@@ -1755,7 +1748,7 @@ async def _process_enforcement_action(
 
     if await _automatic_restriction_resolved(session, action, reseller):
         restore = await queue_restore(
-            session, reseller, require_no_due=False, reason="disable-canceled-no-debt"
+            session, reseller, require_no_due=action.invoice_id is not None, reason="disable-canceled-no-debt"
         )
         if restore is None:
             action.status = EnforcementActionStatus.reverted
@@ -1891,7 +1884,7 @@ async def _process_enforcement_action(
     # applied work to a restore instead of finalizing a suspension nobody owes for.
     if await _automatic_restriction_resolved(session, action, reseller):
         restore = await queue_restore(
-            session, reseller, require_no_due=False, reason="paid-mid-suspend"
+            session, reseller, require_no_due=action.invoice_id is not None, reason="paid-mid-suspend"
         )
         if restore is None:
             action.status = EnforcementActionStatus.reverted
@@ -1987,7 +1980,7 @@ async def _process_restore_action(
         action.error = "restore held: registration or financial restriction remains"
         await session.commit()
         return {"failed": 1}
-    if snapshot.get("require_no_due") and await _has_due_invoice(session, reseller.id):
+    if snapshot.get("require_no_due") and await issuance.has_enforcement_debt(session, reseller.id):
         action.status = EnforcementActionStatus.failed
         action.error = "restore canceled: reseller still has a due invoice"
         await session.commit()

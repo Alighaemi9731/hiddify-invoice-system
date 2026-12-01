@@ -230,10 +230,11 @@ def test_cancel_lifts_a_suspension_only_when_no_debt_remains(tmp_path):
         s.add(r)
         await s.flush()
         may = _invoice(r.id, label="2026-05", status=InvoiceStatus.enforced, sent_days_ago=40)
-        june = _invoice(r.id, label="2026-06", status=InvoiceStatus.enforced, sent_days_ago=10)
+        june = _invoice(r.id, label="2026-06", status=InvoiceStatus.enforced, sent_days_ago=35)
         s.add_all([may, june])
+        await s.flush()
         s.add(EnforcementAction(
-            reseller_id=r.id, action=EnforcementActionType.disable_users,
+            reseller_id=r.id, invoice_id=may.id, action=EnforcementActionType.disable_users,
             dry_run=False, status=EnforcementActionStatus.done, affected_count=1,
             snapshot={"limits": {"A": {"max_users": 100, "max_active_users": 100}},
                       "users": {"u0": "A"}},

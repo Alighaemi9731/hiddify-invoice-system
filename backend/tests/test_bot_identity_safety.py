@@ -147,19 +147,17 @@ def test_deadline_checks_use_tehran_today(tmp_path, monkeypatch):
     This originally guarded `submit_reseller_payment`, because a deadline used to make an invoice
     unpayable and an off-by-one day therefore refused a legitimate payment. A deadline no longer
     gates payment at all (it only re-anchors dunning), so the same boundary is now asserted where
-    the date logic actually lives: `enforcement._has_due_invoice`, the re-check every queued
+    the date logic actually lives: `issuance.has_enforcement_debt`, the re-check every queued
     suspension runs before it writes to a panel. An off-by-one there suspends a reseller a day
     early — the more expensive version of the same bug.
     """
-    from app.services import enforcement, payments
+    from app.services import issuance, payments, settings_service
 
     local_today = dt.date(2026, 6, 10)
-    # `enforcement` binds the helper at import time (`from ... import today as tehran_today`), so
-    # patching only the source module would leave it reading the real calendar.
     monkeypatch.setattr("app.services.periods.today", lambda: local_today)
-    monkeypatch.setattr("app.services.enforcement.tehran_today", lambda: local_today)
 
     async def body(session):
+        await settings_service.set_value(session, "enforcement_day", 0)
         reseller = Reseller(
             panel_id=1, admin_uuid="A", name="R",
             enforcement_state=EnforcementState.active,
@@ -176,7 +174,7 @@ def test_deadline_checks_use_tehran_today(tmp_path, monkeypatch):
         await session.commit()
 
         # Deadline is TOMORROW in Tehran → nothing is due yet, so no suspension may fire…
-        assert await enforcement._has_due_invoice(session, reseller.id) is False
+        assert await issuance.has_enforcement_debt(session, reseller.id) is False
         # …but the reseller may still pay whenever they like: a deadline never blocks payment.
         res = await payments.submit_reseller_payment(
             session, reseller_ids={reseller.id}, invoice_id=invoice.id, txid="0x" + "a" * 64)
@@ -185,7 +183,7 @@ def test_deadline_checks_use_tehran_today(tmp_path, monkeypatch):
         # Deadline reached today (Tehran) → the invoice is due and enforcement may act.
         invoice.deferred_until = local_today
         await session.commit()
-        assert await enforcement._has_due_invoice(session, reseller.id) is True
+        assert await issuance.has_enforcement_debt(session, reseller.id) is True
 
     _run(body, tmp_path, "date.db")
 

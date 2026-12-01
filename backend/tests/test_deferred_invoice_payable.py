@@ -105,46 +105,52 @@ def test_a_deferred_invoice_can_ride_along_in_a_pay_all_batch(tmp_path):
 
 def test_the_enforcement_half_still_respects_the_deadline(tmp_path):
     """The other half, and the reason the deadline exists at all: nothing may chase or suspend the
-    reseller before it. `_has_due_invoice` is the re-check every queued suspension runs at
+    reseller before it. `has_enforcement_debt` is the re-check every queued suspension runs at
     execution time, so it is the load-bearing one."""
     async def body(s):
-        from app.services import enforcement
+        from app.services import issuance
 
         tomorrow = tehran_today() + dt.timedelta(days=1)
         r, _inv = await _seed(s, deferred_until=tomorrow)
 
-        assert await enforcement._has_due_invoice(s, r.id) is False
+        assert await issuance.has_enforcement_debt(s, r.id) is False
 
-        # …and the day the deadline lands, the reseller is due again.
+        # The deadline starts a new collection cycle.
         _inv.deferred_until = tehran_today()
         await s.commit()
-        assert await enforcement._has_due_invoice(s, r.id) is True
+        assert await issuance.has_enforcement_debt(s, r.id) is False
+
+        _inv.deferred_until = tehran_today() - dt.timedelta(days=30)
+        await s.commit()
+        assert await issuance.has_enforcement_debt(s, r.id) is True
 
     _run(body, tmp_path, "d3.db")
 
 
 def test_paying_a_deferred_invoice_does_not_unsuspend_someone_who_still_owes(tmp_path):
-    """Making deferred invoices payable must not weaken the restore guard: `_reseller_has_other_due`
-    still treats a FUTURE deadline as 'not currently due', which is what lets a granted deadline
-    lift a suspension — while a genuinely due invoice elsewhere keeps it in place."""
+    """Making deferred invoices payable must not weaken the restore guard: `has_enforcement_debt`
+    starts a new clock at the granted deadline. Another invoice that has reached the suspension
+    date still keeps the suspension in place."""
     async def body(s):
+        from app.services import issuance
+
         tomorrow = tehran_today() + dt.timedelta(days=1)
         r, paid_one = await _seed(s)
         other_due = Invoice(
             reseller_id=r.id, panel_id=1, period_label="2026-05",
             period_start=dt.date(2026, 5, 1), period_end=dt.date(2026, 5, 31),
             usage_gb=5, price_per_gb=1000, amount_toman=5000, status=InvoiceStatus.sent,
-            sent_at=dt.datetime.now(dt.timezone.utc),
+            sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=40),
         )
         s.add(other_due)
         await s.commit()
 
         # Another invoice is due now → paying this one must NOT restore service.
-        assert await payments._reseller_has_other_due(s, r.id, {paid_one.id}) is True
+        assert await issuance.has_enforcement_debt(s, r.id, exclude_invoice_ids={paid_one.id}) is True
 
         # Give that other one a deadline too → nothing is currently due → restore is allowed.
         other_due.deferred_until = tomorrow
         await s.commit()
-        assert await payments._reseller_has_other_due(s, r.id, {paid_one.id}) is False
+        assert await issuance.has_enforcement_debt(s, r.id, exclude_invoice_ids={paid_one.id}) is False
 
     _run(body, tmp_path, "d4.db")

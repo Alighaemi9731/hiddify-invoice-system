@@ -79,14 +79,14 @@ async def _seed_two_panels(s, *, extra_debt_on_b: bool = False):
             period_start=dt.date(2026, 3, 1), period_end=dt.date(2026, 3, 31),
             period_label="2026-03", usage_gb=10, amount_toman=100_000, amount_usdt=1,
             status=InvoiceStatus.sent,
-            sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=6),
+            sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=40),
         )
         s.add(inv)
         await s.flush()
         # The completed suspension this payment should now revert. `queue_restore` restores from
         # this exact source action, so without one there is nothing to queue.
         s.add(EnforcementAction(
-            reseller_id=r.id, action=EnforcementActionType.disable_users, dry_run=False,
+            reseller_id=r.id, invoice_id=inv.id, action=EnforcementActionType.disable_users, dry_run=False,
             affected_count=1, status=EnforcementActionStatus.done,
             snapshot={
                 "limits": {r.admin_uuid: {"max_users": 100, "max_active_users": 100}},
@@ -106,7 +106,7 @@ async def _seed_two_panels(s, *, extra_debt_on_b: bool = False):
                 period_start=dt.date(2026, 4, 1), period_end=dt.date(2026, 4, 30),
                 period_label="2026-04", usage_gb=5, amount_toman=50_000, amount_usdt=1,
                 status=InvoiceStatus.sent,
-                sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2),
+                sent_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=35),
             ))
     await s.commit()
     return out

@@ -29,7 +29,7 @@ from app.models.enums import (
     PaymentMethod,
     PaymentStatus,
 )
-from app.services import financial_archive, notifier, rates, settings_service
+from app.services import financial_archive, issuance, notifier, rates, settings_service
 
 log = logging.getLogger("payments")
 
@@ -403,32 +403,6 @@ async def submit_reseller_payment(
     )
 
 
-async def _reseller_has_other_due(
-    session: AsyncSession, reseller_id: int, exclude_invoice_ids: set[int] | None
-) -> bool:
-    """True if the reseller still has another OWED, non-deferred invoice OUTSIDE the excluded
-    set. Used to avoid restoring a suspended reseller while they still owe on a different invoice
-    — paying some invoices must not lift enforcement when other debts remain."""
-    from app.services.periods import today as tehran_today
-
-    exclude = exclude_invoice_ids or set()
-    today = tehran_today()  # Tehran-local, matching enforcement/dunning deadline checks
-    rows = (
-        await session.execute(
-            select(Invoice).where(
-                Invoice.reseller_id == reseller_id, Invoice.status.in_(_OWED)
-            )
-        )
-    ).scalars().all()
-    for inv in rows:
-        if inv.id in exclude:
-            continue
-        if inv.deferred_until and inv.deferred_until > today:
-            continue  # deadline in the future → not currently due
-        return True
-    return False
-
-
 async def _maybe_restore(
     session: AsyncSession,
     reseller: Reseller | None,
@@ -443,9 +417,8 @@ async def _maybe_restore(
     exclude = set(exclude_invoice_ids or set())
     if exclude_invoice_id is not None:
         exclude.add(exclude_invoice_id)
-    # Only lift enforcement when NO other due (non-deferred) invoice remains for this reseller.
-    if await _reseller_has_other_due(session, reseller.id, exclude):
-        log.info("restore held for reseller %s: other due invoice(s) remain", reseller.id)
+    if await issuance.has_enforcement_debt(session, reseller.id, exclude_invoice_ids=exclude):
+        log.info("restore held for reseller %s: another invoice reached the suspension date", reseller.id)
         return
     try:
         from app.services import enforcement
@@ -472,8 +445,8 @@ async def _restore_settled_resellers(
     and nothing later corrected it, because dunning only re-escalates, it never restores.
 
     Each reseller is judged on its OWN remaining debt: `_maybe_restore` still refuses to lift
-    enforcement while that reseller has another due, non-deferred invoice outside this set. Paying
-    panel A's invoice therefore never releases panel B while B still owes.
+    enforcement while another invoice outside this set has reached the suspension date. Paying
+    panel A's invoice therefore never releases panel B while B has independently qualifying debt.
 
     Both confirm paths funnel through here so they cannot drift apart again. Safe to re-run: a
     repeat confirmation re-evaluates the same resellers and `enforcement.queue_restore` returns the

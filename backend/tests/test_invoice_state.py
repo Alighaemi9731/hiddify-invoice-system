@@ -205,26 +205,26 @@ def test_revert_clears_ledger_txid_and_resets_dunning(tmp_path):
 # ------------------------------ restore only when no other debt ---------------
 def test_restore_held_when_other_due_invoice_remains(tmp_path):
     async def body(s):
-        from app.services import payments
+        from app.services import issuance
         r = _reseller()
         s.add(r)
         await s.flush()
         paid = _invoice(r.id, status=S.paid, label="2026-01")
         paid.paid_at = dt.datetime.now(dt.timezone.utc)
-        owed = _invoice(r.id, status=S.sent, label="2026-02")
+        owed = _invoice(r.id, status=S.sent, label="2026-02", sent_days_ago=40)
         deferred = _invoice(r.id, status=S.sent, label="2026-03",
                             deferred_until=dt.date.today() + dt.timedelta(days=30))
         s.add_all([paid, owed, deferred])
         await s.commit()
 
         # Another non-deferred owed invoice remains → restore must be HELD.
-        assert await payments._reseller_has_other_due(s, r.id, {paid.id}) is True
+        assert await issuance.has_enforcement_debt(s, r.id, exclude_invoice_ids={paid.id}) is True
 
         # Pay it off too; now only deferred (future) remains → no current debt → restore allowed.
         owed.status = S.paid
         owed.paid_at = dt.datetime.now(dt.timezone.utc)
         await s.commit()
-        assert await payments._reseller_has_other_due(s, r.id, {paid.id}) is False
+        assert await issuance.has_enforcement_debt(s, r.id, exclude_invoice_ids={paid.id}) is False
 
     _run(body, tmp_path, "p3.db")
 

@@ -442,39 +442,18 @@ async def _apply_defer(
         )
         if inv.status == InvoiceStatus.overdue:
             inv.status = InvoiceStatus.sent
-        # If the reseller was suspended, give their service back for the new window —
-        # but ONLY if they have no OTHER still-due (non-deferred) invoice keeping them
-        # owing; otherwise the grace on this one would wrongly un-suspend a debtor.
-        was_enforced = inv.status == InvoiceStatus.enforced or (
-            reseller and reseller.enforcement_state == EnforcementState.enforced
-        )
-        if was_enforced and reseller:
-            today = tehran_today()
-            others = (
-                await session.execute(
-                    select(Invoice).where(
-                        Invoice.reseller_id == reseller.id,
-                        Invoice.id != inv.id,
-                        Invoice.status.in_(
-                            (InvoiceStatus.sent, InvoiceStatus.overdue, InvoiceStatus.enforced)
-                        ),
-                    )
-                )
-            ).scalars().all()
-            still_owes = any(not (o.deferred_until and o.deferred_until > today) for o in others)
-            if not still_owes:
+        if reseller and reseller.enforcement_state == EnforcementState.enforced:
+            # Autoflush is disabled. Evaluate the new anchor, including any earlier bulk edits.
+            await session.flush()
+            if not await issuance.has_enforcement_debt(session, reseller.id):
                 try:
                     from app.services import enforcement
 
                     await enforcement.queue_restore(
-                        session,
-                        reseller,
-                        require_no_due=True,
-                        reason="defer",
+                        session, reseller, require_no_due=True, reason="defer",
                     )
-                    inv.status = InvoiceStatus.sent
-                except Exception:  # noqa: BLE001 — API creds may be absent; deadline still set
-                    pass
+                except Exception:  # noqa: BLE001 — panel credentials may be absent
+                    log.warning("defer: queue_restore failed for reseller %s", reseller.id, exc_info=True)
 
     await financial_archive.record(session, inv, panel=panel, reseller=reseller)
 
@@ -486,9 +465,7 @@ async def defer_invoice(
     """Set (or clear) a payment deadline. Setting a deadline of TODAY OR LATER restarts the whole
     dunning cycle from that date: prior reminders are cleared so they re-fire, an overdue invoice
     goes back to 'sent', and an already-suspended reseller is restored for the new grace window.
-    A deadline of today leaves the invoice payable immediately (payability blocks only a FUTURE
-    deadline); a past date only re-anchors the day count. Other invoices and panel data are
-    unaffected."""
+    The invoice stays payable. A past deadline only re-anchors the day count."""
     inv = await session.get(Invoice, invoice_id, with_for_update=True, populate_existing=True)
     if not inv:
         raise HTTPException(404, "Invoice not found")
@@ -586,7 +563,7 @@ async def cancel(invoice_id: int, session: AsyncSession = Depends(get_session)) 
 
     Canceling REMOVES debt, so it must be able to lift a suspension exactly like a payment does —
     otherwise voiding a debtor's only invoice would leave them blocked forever with nothing left to
-    pay. Restore is queued only when no other still-due (non-deferred) invoice remains."""
+    pay. Restore is queued only when no other invoice has reached its suspension date."""
     inv = await session.get(Invoice, invoice_id, with_for_update=True, populate_existing=True)
     if not inv:
         raise HTTPException(404, "Invoice not found")
@@ -594,29 +571,17 @@ async def cancel(invoice_id: int, session: AsyncSession = Depends(get_session)) 
     inv.status = InvoiceStatus.canceled
     reseller, panel = await _invoice_context(session, inv)
     await financial_archive.record(session, inv, panel=panel, reseller=reseller)
-    if reseller.enforcement_state in (EnforcementState.enforced, EnforcementState.frozen):
-        today = tehran_today()
-        others = (
-            await session.execute(
-                select(Invoice).where(
-                    Invoice.reseller_id == reseller.id,
-                    Invoice.id != inv.id,
-                    Invoice.status.in_(
-                        (InvoiceStatus.sent, InvoiceStatus.overdue, InvoiceStatus.enforced)
-                    ),
-                )
-            )
-        ).scalars().all()
-        still_owes = any(not (o.deferred_until and o.deferred_until > today) for o in others)
-        if not still_owes:
-            try:
-                from app.services import enforcement
+    if reseller.enforcement_state == EnforcementState.enforced and not await issuance.has_enforcement_debt(
+        session, reseller.id, exclude_invoice_ids={inv.id},
+    ):
+        try:
+            from app.services import enforcement
 
-                await enforcement.queue_restore(
-                    session, reseller, require_no_due=True, reason="cancel"
-                )
-            except Exception:  # noqa: BLE001 — panel creds may be absent; the cancel still stands
-                log.warning("cancel: queue_restore failed for reseller %s", reseller.id, exc_info=True)
+            await enforcement.queue_restore(
+                session, reseller, require_no_due=True, reason="cancel"
+            )
+        except Exception:  # noqa: BLE001 — panel credentials may be absent; the cancel still stands
+            log.warning("cancel: queue_restore failed for reseller %s", reseller.id, exc_info=True)
     await session.commit()
     return _to_out(inv, reseller.name, panel.key, clock=await issuance.schedule_days(session), reseller=reseller)
 
