@@ -15,12 +15,25 @@ const preview = { matched: 1, matched_accounts: 1, total: 1, unregistered: 0, du
   debt_toman: 450000, preview_token: "snapshot-1", recipients: [{ ...account, status: "pending", accounts: [account] }], skipped: [] };
 
 function renderPage(onPreview = vi.fn(), onSend = vi.fn()) {
+  sessionStorage.removeItem("owner-broadcast-job");
+  let accepted = false;
+  const job = { job_id: "job-1", started_at: "2026-07-12T10:00:00Z", running: false };
   server.use(
     http.get("*/api/panels", () => HttpResponse.json([{ id: 1, key: "p1" }, { id: 2, key: "p2" }])),
     http.get("*/api/ops/broadcast/options", () => HttpResponse.json({ periods: ["2026-08", "2026-07"] })),
     http.post("*/api/ops/broadcast/preview", async ({ request }) => { onPreview(await request.json()); return HttpResponse.json(preview); }),
-    http.post("*/api/ops/broadcast", async ({ request }) => { onSend(await request.json()); return HttpResponse.json({ total: 1, unregistered: 0 }); }),
-    http.get("*/api/ops/broadcast/status", () => HttpResponse.json({ running: false, finished_at: "done", sent: 1, blocked: 0, failed: 0, total: 1 })),
+    http.post("*/api/ops/broadcast", async ({ request }) => {
+      onSend(await request.json());
+      accepted = true;
+      return HttpResponse.json({ job_id: job.job_id, total: 1, unregistered: 0 }, {
+        status: 202, headers: { Location: `/api/ops/broadcast/status/${job.job_id}` },
+      });
+    }),
+    http.get("*/api/ops/broadcast/jobs", () => HttpResponse.json(accepted ? [job] : [])),
+    http.get("*/api/ops/broadcast/status", () => HttpResponse.json({ running: false })),
+    http.get("*/api/ops/broadcast/status/job-1", () => HttpResponse.json({
+      ...job, finished_at: "2026-07-12T10:01:00Z", sent: 0, blocked: 0, failed: 0, unknown: 1, total: 1,
+    })),
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   return render(<ThemeProvider theme={makeTheme("light")}><QueryClientProvider client={client}><Broadcast /></QueryClientProvider></ThemeProvider>);
@@ -57,6 +70,8 @@ describe("advanced broadcast", () => {
     expect(onSend).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "تأیید و ارسال" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ preview_token: "snapshot-1", text: "یادآوری پرداخت" })));
+    expect(await screen.findByText(/با نتیجهٔ نامعلوم/)).toBeInTheDocument();
+    expect(sessionStorage.getItem("owner-broadcast-job")).toBe("job-1");
   });
 
   it("invalidates the preview after a filter change and supports individual exclusions", async () => {

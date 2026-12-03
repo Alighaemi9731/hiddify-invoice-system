@@ -1,9 +1,10 @@
+import { Blob as NodeBlob } from "node:buffer";
 import { ThemeProvider } from "@mui/material";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Invoices from "../pages/Invoices";
 import { downloadCsvBlob } from "../csv";
 import { makeTheme } from "../theme";
@@ -12,6 +13,10 @@ import { server } from "./setup";
 vi.mock("../csv", () => ({ downloadCsvBlob: vi.fn() }));
 
 describe("invoice month ordering", () => {
+  // MSW passes the XHR Blob to Node's Response, which requires Blob.stream().
+  beforeEach(() => vi.stubGlobal("Blob", NodeBlob));
+  afterEach(() => vi.unstubAllGlobals());
+
   it("requests newest months first, keeps reseller scope in CSV, and allows manual sorting", async () => {
     const requests: URLSearchParams[] = [];
     const exports: URLSearchParams[] = [];
