@@ -1374,8 +1374,10 @@ async def queue_restore(
     require_no_due: bool = False,
     reason: str = "manual",
     expected_source_id: int | None = None,
+    commit: bool = True,
 ) -> EnforcementAction | None:
     """Queue an exact, resumable restore and cancel any still-running suspension."""
+    persist = session.commit if commit else session.flush
     from app.services import registration_policy
     if await registration_policy.blocking(session, reseller):
         log.info("restore held for reseller %s: registration incomplete", reseller.id)
@@ -1431,7 +1433,7 @@ async def queue_restore(
             existing.status = EnforcementActionStatus.planned
             existing.error = None
             flag_modified(existing, "snapshot")
-            await session.commit()
+            await persist()
         return existing
 
     candidates = (
@@ -1496,7 +1498,7 @@ async def queue_restore(
     ):
         source.status = EnforcementActionStatus.reverted
         _revert_absorbed()
-        await session.commit()
+        await persist()
         return None
 
     users_map: dict[str, str] = dict(source_snapshot.get("users") or {})
@@ -1525,7 +1527,7 @@ async def queue_restore(
         source.status = EnforcementActionStatus.reverted
         if not users_map and not admins and not absorbed_users and not source_progress.get("password_lock_intent"):
             _revert_absorbed()
-            await session.commit()
+            await persist()
             return None
     elif not admins:
         # No admin list on the source (a re-assert-only fallback, or a suspend whose limits phase
@@ -1586,7 +1588,7 @@ async def queue_restore(
     # active); a suspended reseller stays `enforced` as before.
     if reseller.enforcement_state != EnforcementState.frozen:
         reseller.enforcement_state = EnforcementState.enforced
-    await session.commit()
+    await persist()
     return restore
 
 

@@ -281,7 +281,9 @@ async def _dispatch_owner(action: str, answer, session) -> None:
         await sync_service.sync_all(session)
         p = previous_month()
         g = await invoicing.generate_invoices(session, p)
-        d = await delivery.send_period(session, p.label)
+        from app.services import issuance
+        await issuance.issue_period(session, p.label, invoice_ids=g.invoice_ids)
+        d = await delivery.send_period(session, p.label, issued_only=True)
         await answer(
             f"✅ دوره {p.label}: {g.created} فاکتور ساخته شد، "
             f"{d.get('sent', 0)} ارسال موفق، {d.get('unmatched', 0)} بدون ربات."

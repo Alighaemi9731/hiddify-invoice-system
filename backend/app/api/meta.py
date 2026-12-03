@@ -5,6 +5,7 @@ import datetime as dt
 import logging
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,7 +64,22 @@ async def _storefront_fleet_state(session: AsyncSession) -> str:
         return "unknown"
 
 
-@router.get("/health")
+class HealthResponse(BaseModel):
+    status: str
+    database: str
+    version: str
+    errors_24h: int
+    scheduler: str | None = None
+    storefront_fleet: str | None = None
+
+
+class ApplicationInfo(BaseModel):
+    name: str
+    version: str
+    env: str
+
+
+@router.get("/health", response_model=HealthResponse, response_model_exclude_unset=True)
 async def health() -> dict:
     """Readiness + liveness probe. Returns 503 ONLY on a database outage (the compose
     healthcheck `curl -fsS` and deploy/smoke.sh key off that); every other problem is
@@ -95,7 +111,7 @@ async def health() -> dict:
     return out
 
 
-@router.get("/api/info")
+@router.get("/api/info", response_model=ApplicationInfo)
 async def info() -> dict:
     return {
         "name": "Hiddify Reseller Invoicing System",

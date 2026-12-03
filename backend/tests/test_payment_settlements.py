@@ -9,10 +9,12 @@ import os
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./data/paysettle.db")
 os.environ.setdefault("SECRET_KEY", "k")
 
+import pytest  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from app.models import (  # noqa: E402
+    FinancialRecord,
     Invoice,
     Panel,
     Payment,
@@ -24,7 +26,7 @@ from app.models.enums import (  # noqa: E402
     PaymentMethod,
     PaymentStatus,
 )
-from app.services import payments  # noqa: E402
+from app.services import financial_archive, payments, settlement_review  # noqa: E402
 
 HASH = "0x" + "cd" * 32
 
@@ -129,27 +131,32 @@ def test_legacy_payment_confirm_populates_join_table(tmp_path):
     _run(body, tmp_path, "s3.db")
 
 
-def test_revert_protection_via_join_table(tmp_path):
-    """Rejecting one of two confirmed payments covering the same invoice must keep it paid —
-    the overlap check now runs on the settlements table."""
+@pytest.mark.parametrize("remaining_txid", ["0x" + "ef" * 32, None])
+def test_revert_protection_via_join_table(tmp_path, remaining_txid):
+    """The surviving receipt keeps the invoice paid and replaces the archived reference."""
     async def body(s):
         r, (a, _b) = await _seed(s)
         a.status = InvoiceStatus.paid
         a.paid_at = dt.datetime.now(dt.timezone.utc)
         p1 = Payment(reseller_id=r.id, invoice_id=a.id, method=PaymentMethod.manual,
-                     status=PaymentStatus.confirmed, settled_invoice_ids=str(a.id))
+                     status=PaymentStatus.confirmed, settled_invoice_ids=str(a.id), txid=HASH)
         p2 = Payment(reseller_id=r.id, invoice_id=a.id, method=PaymentMethod.manual,
-                     status=PaymentStatus.confirmed, settled_invoice_ids=str(a.id))
+                     status=PaymentStatus.confirmed, settled_invoice_ids=str(a.id),
+                     txid=remaining_txid)
         s.add_all([p1, p2])
         await s.flush()
         s.add_all([PaymentSettlement(payment_id=p1.id, invoice_id=a.id),
                    PaymentSettlement(payment_id=p2.id, invoice_id=a.id)])
+        await financial_archive.record(s, a, reseller=r, txid=p1.txid, strict=True)
         await s.commit()
 
-        assert await payments._settled_by_other_confirmed(s, a.id, p1.id) is True
+        preview = await settlement_review.reversal_option(s, p1)
+        assert not preview.effects[0].reopens
         await payments.reject_payment(s, p1.id)
         await s.refresh(a)
         assert a.status == InvoiceStatus.paid          # p2 still settles it
+        archive = await s.scalar(select(FinancialRecord).where(FinancialRecord.invoice_id == a.id))
+        assert archive.txid == remaining_txid
         await payments.reject_payment(s, p2.id)
         await s.refresh(a)
         assert a.status == InvoiceStatus.sent           # last settler gone → reverts

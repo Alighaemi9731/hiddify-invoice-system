@@ -124,9 +124,9 @@ variant values that lost a conflict appear only in §5.
 |---|---|---|---|
 | `primary.main` | `#0071e3` | `#2997ff` | `src/theme.ts:16,107` |
 | `secondary.main` (Apple orange) | `#ff9500` | `#ff9f0a` | `src/theme.ts:108` |
-| `success.main` (Apple green) | `#28cd41` | `#30d158` | `src/theme.ts:112` |
+| `success.main` (Apple green) | `#18703a` | `#30d158` | `src/theme.ts:112` |
 | `error.main` (Apple red) | `#ff3b30` | `#ff453a` | `src/theme.ts:113` |
-| `warning.main` (Apple yellow/orange) | `#ff9500` | `#ffd60a` | `src/theme.ts:114` |
+| `warning.main` (ochre / Apple yellow) | `#8a4900` | `#ffd60a` | `src/theme.ts:114` |
 | `info.main` (= primary) | `#0071e3` | `#2997ff` | `src/theme.ts:115` |
 | `divider` | `rgba(0,0,0,0.08)` | `rgba(255,255,255,0.10)` | `src/theme.ts:116` |
 | `background.default` | `#f5f5f7` | `#000000` | `src/theme.ts:109-111` |
@@ -134,9 +134,8 @@ variant values that lost a conflict appear only in §5.
 | `text.primary` | `#1d1d1f` | `#f5f5f7` | `src/theme.ts:117-119` |
 | `text.secondary` | `#6e6e73` | `#a1a1a6` | `src/theme.ts:117-119` |
 
-Notes: `secondary` duplicates light `warning` (`#ff9500`), and `info` duplicates
-`primary` — both are code facts, listed as gaps (§5.3-G7). Text has only two authored
-tiers; `text.disabled` is MUI-derived (used e.g. `src/components/TelegramLink.tsx:22`).
+Light success and warning text use darker colors to reach 4.5:1 on the invoice surfaces.
+The `info` and `primary` colors share their values. Text has two authored tiers; `text.disabled` is MUI-derived (used e.g. `src/components/TelegramLink.tsx:22`).
 
 ### 2.2 Color — glass surface tokens (both modes)
 

@@ -29,10 +29,11 @@ async def record(
     panel: Panel | None = None,
     reseller: Reseller | None = None,
     txid: str | None = None,
+    replace_txid: bool = False,
     commit: bool = False,
     strict: bool = False,
 ) -> None:
-    """Upsert the ledger row for `invoice`. Best-effort: never raises into callers.
+    """Upsert the ledger row for `invoice`. Pass strict=True for transactional writes.
 
     Drafts are NOT recorded (they're transient until sent); if an invoice reverts to
     draft, its ledger row is removed — so the durable ledger only ever holds real
@@ -86,9 +87,7 @@ async def record(
         row.paid_at = invoice.paid_at
         if txid:
             row.txid = txid[:128]
-        elif _status_str(invoice.status) != InvoiceStatus.paid.value:
-            # The invoice is no longer paid (reverted/canceled) — clear any stale settling txid
-            # so the durable ledger never shows a tx hash against an unpaid invoice.
+        elif replace_txid or _status_str(invoice.status) != InvoiceStatus.paid.value:
             row.txid = None
         if commit:
             await session.commit()

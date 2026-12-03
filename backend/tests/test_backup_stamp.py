@@ -1,5 +1,4 @@
-"""The health report's «آخرین پشتیبان» reads a stamped last_backup_at (set on every successful
-backup), not the disk folder — because the auto-backup streams to Telegram and writes no zip."""
+"""Local creation and confirmed Telegram delivery have distinct timestamps."""
 import asyncio
 import os
 
@@ -51,6 +50,8 @@ def _stub_built_archive(monkeypatch, tmp_path, *, size: int = 3):
     archive is built on disk and uploaded from there — it is never a bytes blob any more)."""
     from pathlib import Path
 
+    monkeypatch.setattr(backup_delivery.backup, "BACKUP_DIR", tmp_path / "kept")
+
     def _make(_s):
         workdir = Path(tmp_path) / "build"
         workdir.mkdir(exist_ok=True)
@@ -67,6 +68,7 @@ def test_successful_send_stamps_last_backup(tmp_path, monkeypatch):
         try:
             async with Session() as s:
                 await settings_service.set_value(s, "owner_chat_id", "123")
+                await settings_service.set_value(s, "backup_passphrase", "synthetic-passphrase")
                 _stub_built_archive(monkeypatch, tmp_path)
                 monkeypatch.setattr(backup_delivery, "build_bot", lambda _s: _coro(_Bot()))
                 res = await backup_delivery.send_backup_to_owner(s)
@@ -85,6 +87,7 @@ def test_failed_send_does_not_stamp(tmp_path, monkeypatch):
         try:
             async with Session() as s:
                 await settings_service.set_value(s, "owner_chat_id", "123")
+                await settings_service.set_value(s, "backup_passphrase", "synthetic-passphrase")
                 _stub_built_archive(monkeypatch, tmp_path)
                 monkeypatch.setattr(backup_delivery, "build_bot", lambda _s: _coro(_Bot(fail=True)))
                 with pytest.raises(RuntimeError):
@@ -95,40 +98,32 @@ def test_failed_send_does_not_stamp(tmp_path, monkeypatch):
     asyncio.run(body(monkeypatch))
 
 
-def test_oversize_backup_is_kept_on_disk_and_not_stamped(tmp_path, monkeypatch):
-    """Telegram refuses a bot document over 50 MB. The send used to just raise, and the only copy
-    of the backup went out with the temp dir — automated off-site backup would stop dead the month
-    the archive crossed the line. Now it is kept on the server, the owner is told, and the stamp is
-    deliberately NOT set: a copy living on the machine it protects is not off-site protection, so
-    «آخرین پشتیبان» must go stale and surface in the health panel."""
-    from pathlib import Path
-
-    async def body(monkeypatch):
+def test_oversize_backup_delivers_all_parts(tmp_path, monkeypatch):
+    async def body():
         engine, Session = await _factory(tmp_path)()
         try:
             async with Session() as s:
                 await settings_service.set_value(s, "owner_chat_id", "123")
-                monkeypatch.setattr(backup_delivery.backup, "BACKUP_DIR", Path(tmp_path) / "kept")
+                await settings_service.set_value(s, "backup_passphrase", "synthetic-passphrase")
                 monkeypatch.setattr(backup_delivery.backup, "TELEGRAM_DOC_LIMIT_BYTES", 10)
-                _stub_built_archive(monkeypatch, tmp_path, size=64)  # over the patched limit
-                monkeypatch.setattr(backup_delivery, "build_bot", lambda _s: _coro(_Bot()))
+                _stub_built_archive(monkeypatch, tmp_path, size=64)
+                bot = _Bot()
+                delivered = []
 
-                notes: list[str] = []
-                from app.services import owner_notify
+                async def collect(_chat, document, **_kwargs):
+                    delivered.append(document.filename)
 
-                monkeypatch.setattr(
-                    owner_notify, "notify_owner",
-                    lambda _s, text, **k: _coro(notes.append(text) or True))
-
+                bot.send_document = collect
+                monkeypatch.setattr(backup_delivery, "build_bot", lambda _s: _coro(bot))
                 res = await backup_delivery.send_backup_to_owner(s)
-
-                assert res["status"] == "too_large"
-                assert Path(res["saved"]).exists()          # the backup survived
-                assert notes and "تلگرام" in notes[0]        # the owner was told why
-                assert not (await settings_service.get(s, "last_backup_at", ""))
+                assert res["status"] == "sent"
+                assert len(delivered) == 8 and delivered[-1].endswith(".manifest.json")
+                assert (tmp_path / "kept" / "backup.zip").exists()
+                assert await settings_service.get(s, "last_backup_offsite_at")
+                assert await settings_service.get(s, "last_backup_built_at")
         finally:
             await engine.dispose()
-    asyncio.run(body(monkeypatch))
+    asyncio.run(body())
 
 
 def test_local_backup_folder_does_not_grow_without_bound(tmp_path, monkeypatch):
@@ -159,7 +154,7 @@ def test_health_reads_backup_stamp(tmp_path):
                 h0 = await owner_report.health(s)
                 assert h0.last_backup is None
                 # With a stamp → Tehran-formatted.
-                await settings_service.set_value(s, "last_backup_at", "2026-06-17T00:00:00+00:00")
+                await settings_service.set_value(s, "last_backup_built_at", "2026-06-17T00:00:00+00:00")
                 h1 = await owner_report.health(s)
                 assert h1.last_backup == "2026-06-17 03:30"
         finally:

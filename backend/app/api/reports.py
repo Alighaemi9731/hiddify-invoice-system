@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,14 +30,18 @@ from app.schemas.reports import (
     DebtRow,
     DeliveryLogRow,
     EnforcementActionRow,
+    FinancialRecordOut,
     HighVolumeDeleteResult,
     HighVolumeDeleteRow,
+    HighVolumeUsersOut,
+    HighVolumeWarnResult,
     PanelSalesRow,
     SalesByDayRow,
     SalesRow,
     StatusCount,
+    ZeroInvoiceReseller,
 )
-from app.services import invoicing
+from app.services import csv_export, invoicing
 from app.services.periods import current_month, month_period, parse_period
 
 router = APIRouter(
@@ -268,7 +273,11 @@ async def enforcement_actions(
     ]
 
 
-@router.get("/financial-history")
+@router.get("/financial-history", response_model=list[FinancialRecordOut], responses={200: {"headers": {
+    "X-Total-Count": {"schema": {"type": "integer"}},
+    "X-Total-Amount-Toman": {"schema": {"type": "integer"}},
+    "X-Paid-Amount-Toman": {"schema": {"type": "integer"}},
+}}})
 async def financial_history(
     response: Response,
     period: str | None = None,
@@ -293,24 +302,25 @@ async def financial_history(
     if q:
         filters.append(FinancialRecord.reseller_name.ilike(f"%{q}%"))
 
-    total, amount_sum, paid_sum = (
-        await session.execute(
-            select(
-                func.count(),
-                func.coalesce(func.sum(FinancialRecord.amount_toman), 0),
-                func.coalesce(
-                    func.sum(
-                        case((FinancialRecord.status == "paid", FinancialRecord.amount_toman), else_=0)
+    if "X-Total-Count" not in response.headers:
+        total, amount_sum, paid_sum = (
+            await session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(func.sum(FinancialRecord.amount_toman), 0),
+                    func.coalesce(
+                        func.sum(
+                            case((FinancialRecord.status == "paid", FinancialRecord.amount_toman), else_=0)
+                        ),
+                        0,
                     ),
-                    0,
-                ),
-            ).select_from(FinancialRecord).where(*filters)
-        )
-    ).one()
-    response.headers["X-Total-Count"] = str(total)
-    # Whole-filtered-set sums for the header cards (a single page can't compute them).
-    response.headers["X-Total-Amount-Toman"] = str(int(amount_sum))
-    response.headers["X-Paid-Amount-Toman"] = str(int(paid_sum))
+                ).select_from(FinancialRecord).where(*filters)
+            )
+        ).one()
+        response.headers["X-Total-Count"] = str(total)
+        # Whole-filtered-set sums for the header cards (a single page can't compute them).
+        response.headers["X-Total-Amount-Toman"] = str(int(amount_sum))
+        response.headers["X-Paid-Amount-Toman"] = str(int(paid_sum))
 
     query = (
         select(FinancialRecord)
@@ -341,7 +351,23 @@ async def financial_history(
     ]
 
 
-@router.get("/zero-invoices")
+@router.get("/financial-history/export.csv", response_class=StreamingResponse, responses=csv_export.CSV_RESPONSE)
+async def export_financial_history(
+    period: str | None = None, panel_key: str | None = None, status: str | None = None, q: str | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> StreamingResponse:
+    async def page(reader, response, offset):
+        return await financial_history(response, period=period, panel_key=panel_key, status=status,
+            q=q, limit=csv_export.PAGE_SIZE, offset=offset, session=reader)
+
+    fields = ("panel_key", "reseller_name", "reseller_admin_uuid", "period_label", "usage_gb",
+              "price_per_gb", "amount_toman", "status", "paid_at", "txid")
+    return csv_export.stream(session, "financial-history.csv",
+        ["پنل", "نماینده", "UUID", "دوره", "مصرف", "قیمت هر گیگابایت", "مبلغ (تومان)", "وضعیت", "پرداخت", "TXID"],
+        page, lambda r: [r[k] for k in fields])
+
+
+@router.get("/zero-invoices", response_model=list[ZeroInvoiceReseller])
 async def zero_invoices(
     period: str | None = None, session: AsyncSession = Depends(get_session)
 ) -> list[dict]:
@@ -404,7 +430,7 @@ async def _resolve_threshold(session: AsyncSession, threshold: float | None) -> 
     return float(await settings_service.get(session, "high_volume_gb_threshold", 1000) or 1000)
 
 
-@router.get("/high-volume-users")
+@router.get("/high-volume-users", response_model=HighVolumeUsersOut)
 async def high_volume_users(
     threshold: float | None = None, panel_id: int | None = None,
     this_month_only: bool = True, session: AsyncSession = Depends(get_session),
@@ -431,7 +457,7 @@ async def _high_volume_warn_bg(reachable: list, texts: dict, unregistered: int) 
         log.exception("high-volume warn broadcast failed")
 
 
-@router.post("/high-volume-users/warn")
+@router.post("/high-volume-users/warn", response_model=HighVolumeWarnResult)
 async def high_volume_users_warn(
     body: HighVolumeWarnBody, background: BackgroundTasks,
     session: AsyncSession = Depends(get_session),

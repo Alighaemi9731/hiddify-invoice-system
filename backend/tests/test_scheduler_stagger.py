@@ -36,7 +36,7 @@ TZ = dt.timezone(dt.timedelta(hours=3, minutes=30))  # Asia/Tehran, no DST since
 #   • scheduler_heartbeat  — fixed 2-minute cadence → half of all minutes. One settings upsert
 #     (~1 MB) and deliberately NOT owner-configurable, because /health reads it to tell a dead
 #     scheduler from a healthy one. Staggering it would buy nothing and weaken that signal.
-UBIQUITOUS = {"storefront_delivery", "scheduler_heartbeat"}
+UBIQUITOUS = {"storefront_delivery", "scheduler_heartbeat", "owner_broadcast"}
 
 
 class _StubScheduler:

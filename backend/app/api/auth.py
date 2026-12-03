@@ -25,6 +25,7 @@ from app.schemas.auth import (
     CaptchaOut,
     LoginRequest,
     Token,
+    TotpChanged,
     TotpDisable,
     TotpEnable,
     TotpSetupOut,
@@ -177,7 +178,7 @@ async def totp_setup(subject: str = Depends(get_current_subject),
     return TotpSetupOut(secret=secret, otpauth_uri=uri, qr=qr)
 
 
-@router.post("/2fa/enable")
+@router.post("/2fa/enable", response_model=TotpChanged)
 async def totp_enable(body: TotpEnable, subject: str = Depends(get_current_subject),
                       session: AsyncSession = Depends(get_session)) -> dict:
     user = await _get_user(session, subject)
@@ -193,7 +194,7 @@ async def totp_enable(body: TotpEnable, subject: str = Depends(get_current_subje
     return {"status": "ok", "totp_enabled": True}
 
 
-@router.post("/2fa/disable")
+@router.post("/2fa/disable", response_model=TotpChanged)
 async def totp_disable(body: TotpDisable, subject: str = Depends(get_current_subject),
                        session: AsyncSession = Depends(get_session)) -> dict:
     user = await _get_user(session, subject)

@@ -60,7 +60,14 @@ from app.schemas.storefront_analytics import (
 )
 from app.services.periods import Period, month_period
 from app.services.reseller_stats import load_billable_roots
-from app.services.storefront_reporting import classify_health_error, tehran_bounds
+from app.services.storefront_reporting import (
+    classify_health_error,
+    join_plan_sale,
+    plan_sale_amount,
+    plan_sale_date,
+    recognized_at,
+    tehran_bounds,
+)
 
 TEHRAN = ZoneInfo("Asia/Tehran")
 
@@ -97,7 +104,7 @@ async def _sales_windows(
     columns = []
     for prefix, (start, end) in windows.items():
         window = and_(
-            StorefrontWalletTxn.created_at >= start, StorefrontWalletTxn.created_at < end
+            recognized_at() >= start, recognized_at() < end
         )
         purchase = and_(
             window, StorefrontWalletTxn.kind == "purchase", StorefrontWalletTxn.amount_toman < 0
@@ -149,8 +156,8 @@ async def _sales_windows(
         .where(
             StorefrontWalletTxn.status == "done",
             StorefrontWalletTxn.kind.in_(SALE_KINDS),
-            StorefrontWalletTxn.created_at >= earliest,
-            StorefrontWalletTxn.created_at < latest,
+            recognized_at() >= earliest,
+            recognized_at() < latest,
         )
     )).mappings().one()
 
@@ -186,8 +193,8 @@ async def _sales_by_shop(
         .where(
             StorefrontWalletTxn.status == "done",
             StorefrontWalletTxn.kind.in_(SALE_KINDS),
-            StorefrontWalletTxn.created_at >= start,
-            StorefrontWalletTxn.created_at < end,
+            recognized_at() >= start,
+            recognized_at() < end,
         )
         .group_by(StorefrontWalletTxn.storefront_bot_id)
     )).all()
@@ -202,13 +209,13 @@ async def _daily(
     start, end = tehran_bounds(day_from, day_to)
     ledger = (await session.execute(
         select(
-            StorefrontWalletTxn.created_at,
+            recognized_at(),
             StorefrontWalletTxn.kind,
             StorefrontWalletTxn.status,
             StorefrontWalletTxn.amount_toman,
         ).where(
-            StorefrontWalletTxn.created_at >= start,
-            StorefrontWalletTxn.created_at < end,
+            recognized_at() >= start,
+            recognized_at() < end,
             or_(
                 and_(
                     StorefrontWalletTxn.kind.in_(SALE_KINDS),
@@ -266,18 +273,18 @@ async def _top_plan_shapes(
     """Best-selling plan SHAPES (GB × days) fleet-wide — plan rows are per-shop, so the shops can
     only be compared at the shape level. Revenue is what was actually charged."""
     rows = (await session.execute(
-        select(
+        join_plan_sale(select(
             StorefrontOperation.gb,
             StorefrontOperation.days,
             func.count(StorefrontOperation.id),
-            func.coalesce(func.sum(StorefrontOperation.price_toman), 0),
-        )
+            func.coalesce(func.sum(plan_sale_amount()), 0),
+        ))
         .where(
             StorefrontOperation.status == "done",
             StorefrontOperation.op_type.in_(("purchase", "renewal")),
-            StorefrontOperation.price_toman > 0,
-            StorefrontOperation.created_at >= start,
-            StorefrontOperation.created_at < end,
+            plan_sale_amount() > 0,
+            plan_sale_date() >= start,
+            plan_sale_date() < end,
         )
         .group_by(StorefrontOperation.gb, StorefrontOperation.days)
     )).all()

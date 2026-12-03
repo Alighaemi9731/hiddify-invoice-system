@@ -15,12 +15,17 @@ from app.models.enums import (
     SyncSource,
     SyncStatus,
 )
-from app.models.financial_record import FinancialRecord
+from app.models.financial_record import FinancialCorrection, FinancialRecord
 from app.models.invoice import Invoice, InvoiceLine
 from app.models.logs import DeliveryLog, EnforcementAction, SyncRun
 from app.models.monthly_billing_run import MonthlyBillingRun
+from app.models.operation_queue import (
+    CapacityChange,
+    OwnerBroadcastRecipient,
+    OwnerBroadcastRun,
+)
 from app.models.panel import Panel
-from app.models.payment import Payment, PaymentSettlement
+from app.models.payment import Payment, PaymentRestoreRequest, PaymentSettlement
 from app.models.portal_login_nonce import PortalLoginNonce
 from app.models.portal_session_epoch import PortalSessionEpoch
 from app.models.reseller import Reseller
@@ -49,6 +54,9 @@ __all__ = [
     "WebauthnCredential",
     "BotUser",
     "Panel",
+    "CapacityChange",
+    "OwnerBroadcastRecipient",
+    "OwnerBroadcastRun",
     "Reseller",
     "ResellerCrmState",
     "ResellerFollowup",
@@ -57,8 +65,10 @@ __all__ = [
     "Invoice",
     "InvoiceLine",
     "FinancialRecord",
+    "FinancialCorrection",
     "Payment",
     "PaymentSettlement",
+    "PaymentRestoreRequest",
     "PortalLoginNonce",
     "PortalSessionEpoch",
     "Setting",

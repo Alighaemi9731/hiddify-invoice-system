@@ -32,6 +32,7 @@ class PaymentOut(BaseModel):
     invoices: list[InvoiceBrief] = Field(default_factory=list)
     invoice_ids: list[int] = Field(default_factory=list)
     invoice_count: int = 1
+    submitted_amount_toman: float | None = None
     total_amount_toman: float = 0
     method: str
     status: str
@@ -51,3 +52,22 @@ class PaymentActionResult(BaseModel):
     status: str
     paid: bool
     message: str
+
+
+class DepositCheckOut(BaseModel):
+    available: bool
+    kind: str
+    received_avax: float | None = None
+    received_ton: float | None = None
+    received_usdt: float | None = None
+    received_toman: int | None = None
+    invoice_toman: int | None = None
+    invoice_usdt: float | None = None
+    avax_rate: int | None = None
+    ton_rate: int | None = None
+    tolerance_pct: float | None = None
+    tolerance_usdt: float | None = None
+    min_confirmations: int | None = None
+    confirmations: int | None = None
+    match: bool | None = None
+    tx_age_hours: float | None = None

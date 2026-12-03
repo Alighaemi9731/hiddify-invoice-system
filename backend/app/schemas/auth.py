@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from datetime import datetime
+
+from pydantic import BaseModel, JsonValue
 
 
 class Token(BaseModel):
@@ -45,3 +47,23 @@ class TotpEnable(BaseModel):
 
 class TotpDisable(BaseModel):
     current_password: str
+
+
+class TotpChanged(BaseModel):
+    status: str
+    totp_enabled: bool
+
+
+class PasskeyChallenge(BaseModel):
+    handle: str
+    options: dict[str, JsonValue]
+
+
+class PasskeyChangeResult(BaseModel):
+    ok: bool
+
+
+class PasskeyOut(BaseModel):
+    id: int
+    name: str | None
+    created_at: datetime

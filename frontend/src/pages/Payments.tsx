@@ -1,6 +1,6 @@
 import { useState, useEffect, useDeferredValue } from "react";
 import {
-  Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
+  Alert, Box, Button, Card, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
   IconButton, InputAdornment, MenuItem, Select, Stack, Table, TableBody, TableCell,
   TableHead, TableRow, TextField, Tooltip, Typography, Link, useMediaQuery,
 } from "@mui/material";
@@ -14,7 +14,7 @@ import ImageIcon from "@mui/icons-material/esm/Image";
 import DeleteOutlineIcon from "@mui/icons-material/esm/DeleteOutline";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  listPayments, listPaymentsPaged, confirmPayment, rejectPayment, deletePayment, openPaymentProof,
+  api, listPaymentsPaged, confirmPayment, rejectPayment, deletePayment, openPaymentProof,
   depositCheck,
 } from "../api/client";
 import { useToast } from "../components/Toast";
@@ -23,11 +23,11 @@ import { useToastMutation } from "../hooks/useToastMutation";
 import { SortTh } from "../components/sortable";
 import { TablePager } from "../components/TablePager";
 import { DataState } from "../components/DataState";
-import { fmtToman, fmtDate, fmtNum, PAYMENT_STATUS_FA, PAYMENT_METHOD_FA } from "../format";
+import { fmtToman, fmtDate, PAYMENT_STATUS_FA, PAYMENT_METHOD_FA } from "../format";
 import { nestedCardBg } from "../theme";
 import RowActionsMenu, { RowActionIcons, RowAction } from "../components/RowActionsMenu";
 import { useXsFullScreen } from "../responsive";
-import { downloadCsv } from "../csv";
+import { downloadCsvBlob } from "../csv";
 import { MONEY_KEYS } from "../queryKeys";
 import { TableScrollArea, tablePageSx } from "../components/TablePage";
 
@@ -123,7 +123,7 @@ export default function Payments() {
   });
   const confirm_ = useToastMutation({
     show,
-    mutationFn: (id: number) => confirmPayment(id),
+    mutationFn: (id: number) => confirmPayment(id, confirmRow?.total_amount_toman),
     success: (r: any) => r?.message || "پرداخت تأیید شد",
     onSuccess: () => confirmDlg.close(),
     invalidate: DEPENDENT_KEYS,
@@ -146,28 +146,11 @@ export default function Payments() {
     if (window.confirm(`پرداختِ «${p.reseller_name || ""}» (${scope}) برای همیشه حذف شود؟${extra}`)) del.mutate(p.id);
   };
 
-  // CSV export: re-fetch the FULL dataset server-filtered with the same status/search
-  // (backend cap 2000) and build the file in the browser.
   const exportCsv = useToastMutation({
     show,
-    mutationFn: () =>
-      listPayments({ status: status || undefined, q: q || undefined, limit: 2000 }),
-    success: (rows: any[]) => `${fmtNum(rows.length)} پرداخت در فایل CSV ذخیره شد`,
-    onSuccess: (rows: any[]) => downloadCsv(
-      "payments.csv",
-      ["#", "نماینده", "روش", "مبلغ (تومان)", "زنجیره", "TXID", "وضعیت", "تاریخ", "فاکتور (دوره)"],
-      rows.map((p: any) => [
-        p.number, p.reseller_name,
-        PAYMENT_METHOD_FA[p.method] || p.method,
-        p.total_amount_toman ?? "",
-        p.chain || "", p.txid || "",
-        PAYMENT_STATUS_FA[p.status] || p.status,
-        p.created_at ? fmtDate(p.created_at) : "",
-        p.invoice_count > 1
-          ? (p.invoices || []).map((iv: any) => iv.period).join("، ")
-          : (p.invoice_period || ""),
-      ]),
-    ),
+    mutationFn: () => api.get<Blob>("/api/payments/export.csv", { params: { status: status || undefined, q: q || undefined, sort: key, order: dir }, responseType: "blob" }),
+    onSuccess: r => downloadCsvBlob("payments.csv", r.data),
+    success: "خروجی پرداخت‌ها آماده شد",
   });
 
   // ---- Row pieces shared verbatim by the desktop table cells and the mobile cards ----
@@ -240,7 +223,7 @@ export default function Payments() {
           InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />
         <Button size="small" variant="outlined" startIcon={<DownloadIcon />}
           onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending || data.length === 0}>
-          خروجی CSV
+          خروجی همهٔ نتایج
         </Button>
       </Stack>
       <DataState isLoading={isLoading} isError={isError} onRetry={refetch}>
@@ -345,6 +328,9 @@ export default function Payments() {
             <Typography variant="body2" sx={{ mb: 1 }}>
               نماینده: <b>{confirmRow.reseller_name}</b>
             </Typography>
+            {confirmRow.submitted_amount_toman != null && confirmRow.submitted_amount_toman !== confirmRow.total_amount_toman && (
+              <Alert severity="warning">مبلغ زمان ثبت رسید {fmtToman(confirmRow.submitted_amount_toman)} و جمع فعلی {fmtToman(confirmRow.total_amount_toman)} است. تأیید شما این اختلاف را می‌پذیرد.</Alert>
+            )}
             {confirmRow.invoice_count > 1 ? (
               <Box sx={{ mb: 1 }}>
                 <Typography variant="body2">فاکتورها ({confirmRow.invoice_count}):</Typography>

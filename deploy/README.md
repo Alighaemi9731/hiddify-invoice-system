@@ -133,11 +133,16 @@ docker compose --env-file .env -f deploy/docker-compose.prod.yml restart backend
 Restore is atomic (`psql --single-transaction`, with a pre-restore safety dump), and
 the backend refuses to produce a backup that has no usable database image.
 
-Treat every backup archive as highly sensitive — it carries the encryption material
-needed for a cross-server restore. **Optional passphrase encryption is available**: set
-`backup_passphrase` in Settings and the archive is encrypted (PBKDF2 → Fernet) before it
-leaves the server. It is off by default; enable it if backups are stored or forwarded
-anywhere outside the owner's own Telegram chat.
+Automatic runs retain a local copy. Configure the owner passphrase in Settings to enable
+Telegram delivery, and keep it available for recovery on another server. Telegram sends up to
+45 MiB per file. Select every part and the manifest together in **Account & Backup** to restore
+a split archive. The panel still accepts existing ZIP and HINVENC1 backups.
+
+To verify a backup in a drill, provision a separate, empty PostgreSQL database whose name starts
+with `invoice_restore_drill` and set `RESTORE_DRILL_DATABASE_URL` to that destination. From the
+backend environment, run `python -m app.backup_drill ARCHIVE --records COUNT --amount-toman TOTAL --paid COUNT`
+with `--encrypted` for a passphrase-protected archive. The last successful drill is recorded
+after the restored ledger matches all three supplied snapshot totals.
 
 ## Release and deploy
 

@@ -35,6 +35,11 @@ class InvoiceOut(BaseModel):
     floor_applied: bool = False
     status: str
     display_status: str | None = None
+    financial_status: str | None = None
+    message_delivery: str | None = None
+    content_version: int = 1
+    delivered_version: int | None = None
+    last_delivered_at: dt.datetime | None = None
     sent_at: dt.datetime | None
     issued_at: dt.datetime | None = None
     collection_started_at: dt.datetime | None = None
@@ -97,3 +102,87 @@ class GenerateResult(BaseModel):
     skipped_panels: list[str] = Field(default_factory=list)
     reconciled_zero: int = 0
     unbilled_subtrees: list[str] = Field(default_factory=list)
+
+
+class SettlementEffect(BaseModel):
+    invoice_id: int
+    number: str
+    period: str
+    amount_toman: float
+    reopens: bool
+
+
+class ReversalOption(BaseModel):
+    payment_id: int
+    method: str
+    effects: list[SettlementEffect]
+    revision: str
+
+
+class ReversalDecision(BaseModel):
+    payment_id: int
+    revision: str
+
+
+class FinancialReviewCase(BaseModel):
+    invoice_id: int
+    number: str
+    amount_toman: float
+    status: str
+    ledger_amount: float | None
+    ledger_status: str | None
+    payment_ids: list[int]
+    receipt_total: float | None
+    action: str
+    revision: str
+
+
+class FinancialReviewDecision(BaseModel):
+    revision: str
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class FinancialReviewPage(BaseModel):
+    cases: list[FinancialReviewCase]
+    next_after: int | None
+
+
+class DraftDiscardResult(BaseModel):
+    discarded: int
+    period: str | None
+
+
+class IssueSkip(BaseModel):
+    id: int
+    reason: str
+
+
+class IssuePeriodResult(BaseModel):
+    period: str
+    issued: int
+    skipped: list[IssueSkip]
+
+
+class IssueInvoiceResult(BaseModel):
+    id: int
+    issued: bool
+
+
+class InvoiceDeliveryResult(BaseModel):
+    invoice_id: int
+    delivery_status: str
+    error: str | None
+
+
+class DeliveryPeriodResult(BaseModel):
+    period: str
+    total: int
+    sent: int
+    unmatched: int
+    failed: int
+    blocked: int | None = None
+    skipped: int | None = None
+
+
+class InvoiceRecomputeResult(InvoiceOut):
+    synced: bool

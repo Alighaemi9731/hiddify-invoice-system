@@ -506,7 +506,7 @@ def test_sub_pdf_ownership_and_no_sales(monkeypatch):
 def test_sub_bump_limits(monkeypatch):
     calls = {}
 
-    async def _bump(session, reseller, amount):
+    async def _bump(session, reseller, amount, **_kwargs):
         calls["amount"] = amount
         return (100 + amount, 100 + amount)
     monkeypatch.setattr("app.services.admin_capacity.bump_limits", _bump)

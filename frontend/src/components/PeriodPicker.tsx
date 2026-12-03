@@ -58,6 +58,7 @@ export default function PeriodPicker({ value, onChange, allowEmpty = false }: Pr
     <Stack direction="row" spacing={1}>
       <Select<number | "">
         size="small"
+        inputProps={{ "aria-label": "سال" }}
         value={year}
         displayEmpty
         onChange={handleYear}
@@ -70,6 +71,7 @@ export default function PeriodPicker({ value, onChange, allowEmpty = false }: Pr
 
       <Select<number | "">
         size="small"
+        inputProps={{ "aria-label": "ماه" }}
         value={month}
         displayEmpty
         onChange={handleMonth}

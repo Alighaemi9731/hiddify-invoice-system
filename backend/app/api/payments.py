@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import os
 import re
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -16,10 +17,12 @@ from app.core.security import get_current_subject
 from app.models import BotUser, Invoice, Payment, Reseller
 from app.models.enums import PaymentStatus
 from app.schemas.payment import (
+    DepositCheckOut,
     InvoiceBrief,
     PaymentActionResult,
     PaymentOut,
 )
+from app.services import csv_export
 from app.services import payments as payments_service
 
 router = APIRouter(
@@ -79,6 +82,7 @@ def _to_out(
         invoices=briefs, invoice_ids=[b.id for b in briefs],
         invoice_count=len(briefs) or 1,
         total_amount_toman=float(sum(b.amount_toman for b in briefs)),
+        submitted_amount_toman=p.amount_toman,
         method=p.method.value, status=p.status.value, chain=p.chain, txid=p.txid,
         from_address=p.from_address, to_address=p.to_address, amount_usdt=float(p.amount_usdt),
         confirmations=p.confirmations, verified_at=p.verified_at, created_at=p.created_at, note=p.note,
@@ -132,7 +136,7 @@ def _ascii_digits(s: str) -> str:
     return "".join(out)
 
 
-@router.get("", response_model=list[PaymentOut])
+@router.get("", response_model=list[PaymentOut], responses={200: {"headers": {"X-Total-Count": {"schema": {"type": "integer"}}}}})
 async def list_payments(
     response: Response,
     status: PaymentStatus | None = None,
@@ -167,15 +171,16 @@ async def list_payments(
             ors.append(Payment.txid.ilike(f"%{raw}%"))
         filters.append(or_(*ors))
 
-    total = (
-        await session.execute(
-            select(func.count())
-            .select_from(Payment)
-            .outerjoin(Reseller, Payment.reseller_id == Reseller.id)
-            .where(*filters)
-        )
-    ).scalar_one()
-    response.headers["X-Total-Count"] = str(total)
+    if "X-Total-Count" not in response.headers:
+        total = (
+            await session.execute(
+                select(func.count())
+                .select_from(Payment)
+                .outerjoin(Reseller, Payment.reseller_id == Reseller.id)
+                .where(*filters)
+            )
+        ).scalar_one()
+        response.headers["X-Total-Count"] = str(total)
 
     col = _PAY_SORT.get(sort, Payment.created_at)
     query = (
@@ -200,7 +205,22 @@ async def list_payments(
     ]
 
 
-@router.get("/{payment_id}/deposit-check")
+@router.get("/export.csv", response_class=StreamingResponse, responses=csv_export.CSV_RESPONSE)
+async def export_payments(
+    status: PaymentStatus | None = None, reseller_id: int | None = None, q: str | None = None,
+    sort: str = "created_at", order: str = "desc", session: AsyncSession = Depends(get_session),
+) -> StreamingResponse:
+    async def page(reader, response, offset):
+        return await list_payments(response, status=status, reseller_id=reseller_id, q=q, sort=sort,
+                                   order=order, limit=csv_export.PAGE_SIZE, offset=offset, session=reader)
+
+    return csv_export.stream(session, "payments.csv",
+        ["شماره", "نماینده", "روش", "مبلغ (تومان)", "زنجیره", "TXID", "وضعیت", "تاریخ", "دوره‌های فاکتور"],
+        page, lambda r: [r.number, r.reseller_name, r.method, r.total_amount_toman, r.chain, r.txid,
+                         r.status, r.created_at, "، ".join(i.period for i in r.invoices if i.period)])
+
+
+@router.get("/{payment_id}/deposit-check", response_model=DepositCheckOut, response_model_exclude_unset=True)
 async def deposit_check(payment_id: int, session: AsyncSession = Depends(get_session)) -> dict:
     """Read the actual on-chain deposit for this payment's txid (TON via toncenter, USDT/BEP-20 via
     a public BSC RPC node) and compare it to the invoice amount — a decision aid for MANUAL
@@ -246,11 +266,15 @@ async def verify(payment_id: int, session: AsyncSession = Depends(get_session)) 
 
 
 @router.post("/{payment_id}/confirm", response_model=PaymentActionResult)
-async def confirm(payment_id: int, session: AsyncSession = Depends(get_session)) -> PaymentActionResult:
+async def confirm(
+    payment_id: int, session: AsyncSession = Depends(get_session), reviewed_total: Decimal | None = None,
+) -> PaymentActionResult:
     """Confirm the payment for ALL invoices it covers (a payment may settle several at once)."""
     if not await session.get(Payment, payment_id):
         raise HTTPException(404, "Payment not found")
-    r = await payments_service.confirm_manually(session, payment_id)
+    r = await payments_service.confirm_manually(session, payment_id, reviewed_total=reviewed_total)
+    if r.detail == "amount_changed":
+        raise HTTPException(409, r.message_fa)
     return PaymentActionResult(status=r.status, paid=r.paid, message=r.message_fa)
 
 

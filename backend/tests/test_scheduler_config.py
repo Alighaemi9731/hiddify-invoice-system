@@ -82,7 +82,8 @@ def test_register_defaults_when_no_config():
     # by every other cron job at any owner-settable hour.
     assert "hour='5,7'" in t["traffic_audit"]
     assert "minute='45'" in t["traffic_audit"]
-    assert len(t) == 16
+    assert t["owner_broadcast"] == "interval[0:00:10]"
+    assert len(t) == 17
 
 
 def test_non_divisor_interval_keeps_true_spacing_across_boundaries():

@@ -119,9 +119,9 @@ export function makeTheme(mode: PaletteMode) {
       background: isDark
         ? { default: "#000000", paper: glassBg }
         : { default: "#f5f5f7", paper: glassBg },
-      success: { main: isDark ? "#30d158" : "#28cd41" },     // Apple green
+      success: { main: isDark ? "#30d158" : "#18703a" },     // Apple green
       error:   { main: isDark ? "#ff453a" : "#ff3b30" },     // Apple red
-      warning: { main: isDark ? "#ffd60a" : "#ff9500" },     // Apple yellow
+      warning: { main: isDark ? "#ffd60a" : "#8a4900" },     // Apple yellow
       info:    { main: isDark ? "#2997ff" : "#0071e3" },     // Apple blue
       divider: isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)",
       text: isDark

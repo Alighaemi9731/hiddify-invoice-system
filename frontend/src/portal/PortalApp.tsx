@@ -1,6 +1,6 @@
 import { lazy, ReactNode } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
-import { Box, CircularProgress } from "@mui/material";
+import { Alert, Button, Box, CircularProgress } from "@mui/material";
 import { PortalAuthProvider, usePortalAuth } from "./PortalAuthContext";
 import PortalLogin from "./PortalLogin";
 import PortalEntry from "./PortalEntry";
@@ -29,7 +29,8 @@ const StorefrontCampaignsPage = lazy(() => import("./storefront/StorefrontCampai
 const StorefrontFinancePage = lazy(() => import("./storefront/StorefrontFinancePage"));
 
 function RequirePortalAuth({ children }: { children: ReactNode }) {
-  const { authed, loading } = usePortalAuth();
+  const { authed, loading, unavailable, retry } = usePortalAuth();
+  if (unavailable) return <Alert severity="warning" action={<Button onClick={retry}>تلاش مجدد</Button>}>بررسی نشست در حال حاضر ممکن نیست.</Alert>;
   if (loading)
     return (
       <Box sx={{ display: "grid", placeItems: "center", height: "100vh" }}>

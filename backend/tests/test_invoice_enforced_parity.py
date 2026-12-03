@@ -160,7 +160,7 @@ def test_invoice_delivered_to_suspended_reseller_is_born_enforced(tmp_path, monk
         class _Bot:
             session = _Session()
 
-        async def fake_content(session, bot, chat_id, inv, reseller, *, text=""):
+        async def fake_content(session, bot, chat_id, inv, reseller, *, text="", snapshot=None):
             return [1]
 
         monkeypatch.setattr(delivery, "build_bot", lambda session: _bot(_Bot()))

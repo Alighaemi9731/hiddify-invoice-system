@@ -19,9 +19,9 @@
       "info": { "light": "#0071e3", "dark": "#2997ff", "note": "identical to primary", "source": "src/theme.ts:115" }
     },
     "semantic": {
-      "success": { "light": "#28cd41", "dark": "#30d158", "source": "src/theme.ts:112" },
+      "success": { "light": "#18703a", "dark": "#30d158", "source": "src/theme.ts:112" },
       "error": { "light": "#ff3b30", "dark": "#ff453a", "source": "src/theme.ts:113" },
-      "warning": { "light": "#ff9500", "dark": "#ffd60a", "source": "src/theme.ts:114" }
+      "warning": { "light": "#8a4900", "dark": "#ffd60a", "source": "src/theme.ts:114" }
     },
     "background": {
       "default": { "light": "#f5f5f7", "dark": "#000000", "source": "src/theme.ts:109-111,150" },

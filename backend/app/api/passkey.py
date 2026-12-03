@@ -27,7 +27,7 @@ from app.core.db import get_session
 from app.core.security import OWNER_ROLE, create_access_token, get_current_subject
 from app.models.app_user import AppUser
 from app.models.webauthn_credential import WebauthnCredential
-from app.schemas.auth import Token
+from app.schemas.auth import PasskeyChallenge, PasskeyChangeResult, PasskeyOut, Token
 from app.services import settings_service
 
 log = logging.getLogger("passkey")
@@ -76,7 +76,7 @@ async def _user(session: AsyncSession, username: str) -> AppUser:
 
 
 # ----------------------------- registration (authenticated) -----------------------------
-@router.post("/register/begin")
+@router.post("/register/begin", response_model=PasskeyChallenge)
 async def register_begin(
     session: AsyncSession = Depends(get_session), username: str = Depends(get_current_subject)
 ) -> dict:
@@ -109,7 +109,7 @@ class RegisterComplete(BaseModel):
     name: str | None = None
 
 
-@router.post("/register/complete")
+@router.post("/register/complete", response_model=PasskeyChangeResult)
 async def register_complete(
     body: RegisterComplete,
     session: AsyncSession = Depends(get_session),
@@ -146,7 +146,7 @@ async def register_complete(
 
 
 # ------------------------------- login (unauthenticated) -------------------------------
-@router.post("/login/begin")
+@router.post("/login/begin", response_model=PasskeyChallenge)
 async def login_begin(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     await require_secure(request)   # F2 (Strict)
     if not loginsec.passkey_login_allowed(_client_ip(request)):  # F8: throttle the unauth begin
@@ -212,7 +212,7 @@ async def login_complete(
 
 
 # --------------------------------- manage (authenticated) ---------------------------------
-@router.get("/list")
+@router.get("/list", response_model=list[PasskeyOut])
 async def list_passkeys(
     session: AsyncSession = Depends(get_session), username: str = Depends(get_current_subject)
 ) -> list[dict]:
@@ -223,7 +223,7 @@ async def list_passkeys(
     return [{"id": c.id, "name": c.name, "created_at": c.created_at} for c in rows]
 
 
-@router.delete("/{cred_id}")
+@router.delete("/{cred_id}", response_model=PasskeyChangeResult)
 async def delete_passkey(
     cred_id: int, session: AsyncSession = Depends(get_session), username: str = Depends(get_current_subject)
 ) -> dict:

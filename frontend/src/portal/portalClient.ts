@@ -1,4 +1,9 @@
+import type { PortalInvoice, PortalPayment, PortalSummary, PortalSalesHistory, PortalPaymentOptions,
+  PortalPaymentOptionsAll, PortalPaymentSubmission } from "../api/financialContracts";
+export type { PortalInvoice, PortalPayment, PortalSummary } from "../api/financialContracts";
+import { capacityRequest } from "../api/capacityRequest";
 import axios from "axios";
+import { portalQueryClient } from "../api/queryClient";
 
 // Same base resolution as the owner client: undefined (local dev) → :8000, "" (prod build) →
 // same-origin (Caddy proxies /api). The portal is a separate axios instance with its OWN token
@@ -40,9 +45,10 @@ function maybeSlide(url?: string) {
   if (_refreshing || !getPortalToken() || url?.includes("/auth/refresh")) return;
   const ts = Number(localStorage.getItem(PORTAL_TOKEN_TS_KEY) || 0);
   if (!ts || Date.now() - ts < SLIDE_AFTER_MS) return;
+  const original = getPortalToken();
   _refreshing = true;
   portalRefresh()
-    .then((d) => setPortalToken(d.access_token))
+    .then((d) => { if (getPortalToken() === original) setPortalToken(d.access_token); })
     .catch(() => {})
     .finally(() => { _refreshing = false; });
 }
@@ -55,7 +61,8 @@ portalApi.interceptors.response.use(
   (err) => {
     // A 401 means the reseller session expired/was revoked → drop it and bounce to the
     // login page (which tells them to re-tap the bot button). Never touch the owner token.
-    if (err?.response?.status === 401 && getPortalToken()) {
+    if (err?.response?.status === 401 && getPortalToken() && err.config?.headers?.Authorization === `Bearer ${getPortalToken()}`) {
+      portalQueryClient.clear();
       setPortalToken(null);
       if (!location.pathname.startsWith("/portal/login")) location.href = "/portal/login";
     }
@@ -100,44 +107,20 @@ export const portalMe = () =>
   portalApi.get("/api/portal/me").then((r) => r.data as { chat_id: number; resellers: PortalReseller[] });
 
 // ---- dashboard ----
-export interface PortalSummary {
-  period: string;
-  estimate: { amount_toman: number; gb: number; users: number };
-  per_reseller: { id: number; name: string; panel_key: string; amount_toman: number; gb: number; users: number }[];
-  outstanding: { amount_toman: number; count: number };
-  reseller_count: number;
-  trend: { day: number; date: string; amount_toman: number }[];
-}
 export const portalSummary = (period?: string) =>
-  portalApi.get("/api/portal/summary", { params: { period } }).then((r) => r.data as PortalSummary);
+  portalApi.get<PortalSummary>("/api/portal/summary", { params: { period } }).then((r) => r.data);
 
 export interface PortalMonthlySales {
   months: { label: string; amount_toman: number; gb: number; new_services: number }[];
   summary: { current_toman: number; previous_toman: number; delta_pct: number | null };
 }
 export const portalSalesByMonth = (months = 6) =>
-  portalApi.get("/api/portal/sales-by-month", { params: { months } })
+  portalApi.get<PortalSalesHistory>("/api/portal/sales-by-month", { params: { months } })
     .then((r) => r.data as PortalMonthlySales);
 
 // ---- invoices ----
-export interface PortalInvoice {
-  issued_at?: string | null;
-  due_on?: string | null;
-  enforcement_on?: string | null;
-  id: number;
-  number: string;
-  period_label: string;
-  panel_key: string;
-  usage_gb: number;
-  amount_toman: number;
-  status: string;
-  display_status?: string;
-  owed: boolean;
-  deferred_until: string | null;
-  created_at: string | null;
-}
 export const portalInvoices = () =>
-  portalApi.get("/api/portal/invoices").then((r) => r.data as PortalInvoice[]);
+  portalApi.get<PortalInvoice[]>("/api/portal/invoices").then((r) => r.data);
 
 // Fetch the PDF WITH the auth header (a plain link would 401), then open it in a new tab.
 export async function openPortalInvoicePdf(invoiceId: number) {
@@ -148,22 +131,9 @@ export async function openPortalInvoicePdf(invoiceId: number) {
 }
 
 // ---- payments ----
-export interface PortalPayment {
-  id: number;
-  number: string;
-  method: string;
-  status: string;
-  chain: string | null;
-  txid: string | null;
-  amount_toman: number;
-  invoice_period: string | null;   // joined «دوره۱، دوره۲» when the payment covers several
-  invoice_count: number;
-  has_proof: boolean;
-  created_at: string | null;
-  verified_at: string | null;
-}
-export const portalPayments = () =>
-  portalApi.get("/api/portal/payments").then((r) => r.data as PortalPayment[]);
+export const portalPayments = (offset: number, limit: number, signal?: AbortSignal) =>
+  portalApi.get<PortalPayment[]>("/api/portal/payments", { params: { offset, limit }, signal })
+    .then(r => ({ rows: r.data, total: Number(r.headers["x-total-count"] ?? r.data.length) }));
 
 // ---- panels ----
 export interface PortalPanel {
@@ -211,8 +181,8 @@ export const portalSubSalesByDay = (subId: number, period?: string) =>
     .then((r) => r.data as { day: number; date: string; amount_toman: number }[]);
 
 export const portalBumpSub = (subId: number, amount: number) =>
-  portalApi.post(`/api/portal/subs/${subId}/bump-limits`, { amount })
-    .then((r) => r.data as { max_users: number; max_active_users: number });
+  capacityRequest("portal", subId, amount, key => portalApi.post<{ max_users: number; max_active_users: number }>(
+    `/api/portal/subs/${subId}/bump-limits`, { amount }, { headers: { "Idempotency-Key": key } }).then(r => r.data));
 export const portalSubCanAddAdmin = (subId: number, enabled: boolean) =>
   portalApi.post(`/api/portal/subs/${subId}/can-add-admin`, { enabled })
     .then((r) => r.data as { ok: boolean; can_add_admin: boolean });
@@ -251,52 +221,27 @@ export const portalNotifications = () =>
   portalApi.get("/api/portal/notifications").then((r) => r.data as { events: PortalNotification[] });
 
 // ---- actions (P2) ----
-export interface PayOptions {
-  invoice: { id: number; number: string; period_label: string; amount_toman: number; amount_usdt: number };
-  payable: boolean;
-  pending: boolean;
-  methods: {
-    usdt: boolean; card: boolean; ton: boolean; avax: boolean; screenshot: boolean;
-    wallet: string; card_number: string; card_holder: string; ton_address: string;
-    avax_address: string;
-    amount_ton: number | null;
-    amount_avax: number | null;
-  };
-}
 export const portalPayOptions = (invoiceId: number) =>
-  portalApi.get("/api/portal/pay/options", { params: { invoice_id: invoiceId } })
-    .then((r) => r.data as PayOptions);
+  portalApi.get<PortalPaymentOptions>("/api/portal/pay/options", { params: { invoice_id: invoiceId } })
+    .then((r) => r.data);
 
 // All payable invoices + summed totals + methods, for the «pay all» dialog (one transfer
 // settles every payable invoice). Shaped like PayOptions but with a list + totals.
-export interface PayOptionsAll {
-  invoices: { id: number; number: string; period_label: string; amount_toman: number; amount_usdt: number }[];
-  invoice_ids: number[];
-  count: number;
-  total_amount_toman: number;
-  total_amount_usdt: number;
-  methods: PayOptions["methods"];
-}
 export const portalPayOptionsAll = () =>
-  portalApi.get("/api/portal/pay/options-all").then((r) => r.data as PayOptionsAll);
+  portalApi.get<PortalPaymentOptionsAll>("/api/portal/pay/options-all").then((r) => r.data);
 
-export interface PaySubmitResult {
-  status: string;
-  message: string;
-  number: string | null;
-  /** True when the on-chain check matched the invoice and the system settled it right away. */
-  auto_confirmed?: boolean;
-}
 export const portalPayTxid = (
-  body: { invoice_id?: number; invoice_ids?: number[]; txid: string; chain: string },
-) => portalApi.post("/api/portal/pay/txid", body).then((r) => r.data as PaySubmitResult);
-export const portalPayScreenshot = (invoiceIds: number[], file: File) => {
+  body: { invoice_id?: number; invoice_ids?: number[]; expected_toman?: number; pay_all?: boolean; txid: string; chain: string },
+) => portalApi.post<PortalPaymentSubmission>("/api/portal/pay/txid", body).then((r) => r.data);
+export const portalPayScreenshot = (invoiceIds: number[], file: File, expectedToman?: number, payAll = false) => {
   const fd = new FormData();
+  if (expectedToman !== undefined) fd.append("expected_toman", String(expectedToman));
+  fd.append("pay_all", String(payAll));
   fd.append("invoice_ids", invoiceIds.join(","));
   fd.append("file", file);
   return portalApi
-    .post("/api/portal/pay/screenshot", fd, { headers: { "Content-Type": "multipart/form-data" } })
-    .then((r) => r.data as PaySubmitResult);
+    .post<PortalPaymentSubmission>("/api/portal/pay/screenshot", fd, { headers: { "Content-Type": "multipart/form-data" } })
+    .then((r) => r.data);
 };
 
 export const portalSetSubCap = (subId: number, gb: number) =>

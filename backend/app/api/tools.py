@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import CursorResult, func, or_, select
 from sqlalchemy import delete as sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +27,43 @@ router = APIRouter(
 )
 
 
-@router.get("/end-users")
+class EndUserSearchRow(BaseModel):
+    id: int
+    panel_id: int
+    panel_key: str
+    user_uuid: str
+    name: str
+    added_by_uuid: str | None
+    reseller_name: str
+    usage_limit_gb: float
+    current_usage_gb: float
+    start_date: str | None
+    enable: bool
+    present_on_panel: bool
+
+
+class EndUserRemovalResult(BaseModel):
+    user_uuid: str
+    name: str
+    meters_deleted: int
+
+
+class AdminDeleteScope(BaseModel):
+    reseller_id: int
+    name: str
+    admin_uuid: str
+    panel_key: str
+    is_owner: bool
+    sub_reseller_count: int
+    user_count: int
+
+
+class AdminDeleteResult(AdminDeleteScope):
+    queued: bool
+    action_id: int
+
+
+@router.get("/end-users", response_model=list[EndUserSearchRow])
 async def search_end_users(
     q: str = Query(..., min_length=1, description="search by user name or uuid"),
     session: AsyncSession = Depends(get_session),
@@ -87,7 +124,7 @@ async def search_end_users(
     return out
 
 
-@router.post("/end-users/{snapshot_id}/remove")
+@router.post("/end-users/{snapshot_id}/remove", response_model=EndUserRemovalResult)
 async def remove_end_user(
     snapshot_id: int, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -142,7 +179,7 @@ async def _delete_scope(session: AsyncSession, reseller: Reseller) -> dict:
     }
 
 
-@router.get("/admin/{reseller_id}/delete-preview")
+@router.get("/admin/{reseller_id}/delete-preview", response_model=AdminDeleteScope)
 async def delete_admin_preview(
     reseller_id: int, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -153,7 +190,7 @@ async def delete_admin_preview(
     return await _delete_scope(session, reseller)
 
 
-@router.post("/admin/{reseller_id}/delete")
+@router.post("/admin/{reseller_id}/delete", response_model=AdminDeleteResult)
 async def delete_admin_cascade(
     reseller_id: int, session: AsyncSession = Depends(get_session)
 ) -> dict:

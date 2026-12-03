@@ -24,6 +24,7 @@ from app.core.security import (
 )
 from app.models.app_user import AppUser
 from app.models.setting import Setting
+from app.schemas.operations import DomainResult, SetupResult
 from app.services import settings_service
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
@@ -53,7 +54,7 @@ class SetupDomainRequest(BaseModel):
     acme_email: str | None = None
 
 
-@router.post("/domain")
+@router.post("/domain", response_model=DomainResult, response_model_exclude_unset=True)
 async def prepare_domain(
     body: SetupDomainRequest, request: Request, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -98,7 +99,7 @@ async def status(session: AsyncSession = Depends(get_session)) -> SetupStatus:
     )
 
 
-@router.post("")
+@router.post("", response_model=SetupResult, response_model_exclude_unset=True)
 async def do_setup(
     body: SetupRequest, request: Request, session: AsyncSession = Depends(get_session)
 ) -> dict:

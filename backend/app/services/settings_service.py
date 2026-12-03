@@ -352,6 +352,9 @@ DEFS: list[SettingDef] = [
     # Timestamp (ISO, UTC) of the last SUCCESSFUL backup — read by the health report's
     # «آخرین پشتیبان». Internal/read-only; written by backup.mark_backup_done.
     SettingDef("last_backup_at", "", False, "general"),
+    SettingDef("last_backup_built_at", "", False, "general"),
+    SettingDef("last_backup_offsite_at", "", False, "general"),
+    SettingDef("last_backup_drill_at", "", False, "general"),
     # Internal/read-only observability stamps (I01): the scheduler liveness heartbeat
     # (written every ~2 min by `scheduler_heartbeat_job`, read by /health) and the cursor
     # for the daily digest's "new tracked errors" section.
@@ -424,6 +427,7 @@ _DEF_BY_KEY = {d.key: d for d in DEFS}
 _API_READ_ONLY = {
     "owner_chat_id", "setup_done", "toman_per_usdt_auto", "toman_per_usdt_auto_at",
     "ton_toman_auto", "avax_toman_auto", "last_backup_at",
+    "last_backup_built_at", "last_backup_offsite_at", "last_backup_drill_at",
     "scheduler_last_heartbeat", "error_digest_last_ts", "storefront_fleet_last_heartbeat",
 }
 # Bounded positive-integer option lists (deduped + sorted) — the bot user-creation menus.

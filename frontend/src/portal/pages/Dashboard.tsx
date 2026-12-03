@@ -1,3 +1,4 @@
+import { useToast } from "../../components/Toast";
 import { useState } from "react";
 import { Alert, Box, Button, Chip, Grid, Skeleton, Stack, Typography } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
@@ -30,6 +31,7 @@ type PayMethods = { usdt: boolean; card: boolean; ton: boolean; avax: boolean; s
 
 export default function PortalDashboard() {
   const [period, setPeriod] = useState(currentPeriod());
+  const { node: paymentFeedback, show: showPaymentFeedback } = useToast();
   const [payAll, setPayAll] = useState(false);
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
@@ -66,6 +68,7 @@ export default function PortalDashboard() {
 
   return (
     <Box>
+      {paymentFeedback}
       {enforcedNames.length > 0 && (
         <Alert
           severity="error"
@@ -179,14 +182,14 @@ export default function PortalDashboard() {
           <Reveal delay={0.2}>
             <Grid container spacing={2} sx={{ mt: 0.5 }}>
               <Grid item xs={12} lg={7}>
-                <SectionCard title="روند فروش روزانه" action={<Chip size="small" label={data.period} sx={{ fontWeight: 700 }} />}>
+                <SectionCard title="روند فروش پایهٔ روزانه" action={<Chip size="small" label={data.period} sx={{ fontWeight: 700 }} />}>
                   <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1.5 }}>
                     سهمِ هر روز از فروشِ این ماه (بر اساس تاریخِ ساختِ سرویس‌ها)
                   </Typography>
                   {trendEmpty ? (
                     <EmptyState>فروشی در این دوره ثبت نشده است.</EmptyState>
                   ) : (
-                    <EChart option={trendOption} height={290} ariaLabel="روند فروش روزانه" />
+                    <EChart option={trendOption} height={290} ariaLabel="روند فروش پایهٔ روزانه" />
                   )}
                 </SectionCard>
               </Grid>
@@ -251,7 +254,7 @@ export default function PortalDashboard() {
         </>
       )}
 
-      <PayDialog invoice={null} payAll={payAll} onClose={() => setPayAll(false)} />
+      {payAll && <PayDialog invoice={null} payAll onClose={() => setPayAll(false)} onSuccess={showPaymentFeedback} />}
     </Box>
   );
 }

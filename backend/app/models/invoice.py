@@ -71,6 +71,10 @@ class Invoice(Base, TimestampMixin):
     status: Mapped[InvoiceStatus] = mapped_column(
         Enum(InvoiceStatus, native_enum=False, length=16), default=InvoiceStatus.draft
     )
+    content_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    delivered_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latest_delivery_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_attempt_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sent_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Financial issuance and collection never depend on Telegram delivery. `sent` remains
     # the stored status value for API/backup compatibility; it means issued and unpaid.

@@ -10,7 +10,7 @@ import { isRetriableError } from "./errors";
 // on high-RTT connections this is the difference between "instant" and "seconds" per
 // navigation. Freshness is preserved where it matters: every money mutation invalidates
 // its query families (MONEY_KEYS), which refetches regardless of staleTime.
-export const queryClient = new QueryClient({
+const createClient = () => new QueryClient({
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,
@@ -24,3 +24,6 @@ export const queryClient = new QueryClient({
     },
   },
 });
+
+export const queryClient = createClient();
+export const portalQueryClient = createClient();

@@ -32,7 +32,61 @@ def _parse_ids(panel_ids: str) -> list[int]:
     return ids
 
 
-@router.get("/candidates")
+class RecoverableUser(BaseModel):
+    panel_id: int
+    user_uuid: str
+    name: str
+    added_by_uuid: str | None
+    admin_name: str | None
+    has_admin: bool
+    gb: float
+    days: int
+    start_date: str | None
+    current_usage_gb: float
+    enable: bool
+    last_seen_at: str | None
+    created_at: str | None
+
+
+class RecoveryCluster(BaseModel):
+    key: str
+    last_seen_at: str | None
+    users: list[RecoverableUser]
+    count: int
+    drop_size: int
+    had_failure: bool
+
+
+class RecoveryCandidates(BaseModel):
+    panel_id: int
+    panel_key: str
+    panel_last_synced_at: str | None
+    total_lost: int
+    clusters: list[RecoveryCluster]
+
+
+class RecoverUserResult(BaseModel):
+    panel_id: int
+    user_uuid: str
+    name: str
+    admin_name: str | None
+    reason: str | None = None
+
+
+class RecoveryCounts(BaseModel):
+    created: int
+    skipped: int
+    errors: int
+
+
+class RecoveryResult(BaseModel):
+    created: list[RecoverUserResult]
+    skipped: list[RecoverUserResult]
+    errors: list[RecoverUserResult]
+    counts: RecoveryCounts
+
+
+@router.get("/candidates", response_model=list[RecoveryCandidates])
 async def candidates(
     panel_ids: str = Query(..., description="comma-separated panel ids"),
     lookback_days: int = Query(7, ge=1, le=90),
@@ -52,7 +106,7 @@ class RestoreBody(BaseModel):
     dry_run: bool = False
 
 
-@router.post("/restore")
+@router.post("/restore", response_model=RecoveryResult, response_model_exclude_unset=True)
 async def restore(body: RestoreBody) -> dict:
     """Re-create the chosen users on their panel under their original admin (same uuid). `dry_run`
     runs every check (incl. the live already-present pre-check) without creating anything."""

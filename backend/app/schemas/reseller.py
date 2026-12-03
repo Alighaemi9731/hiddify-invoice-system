@@ -68,3 +68,45 @@ class BumpLimitsBody(BaseModel):
 
 class CanAddAdminBody(BaseModel):
     enabled: bool
+
+
+class ResellerTreeNode(ResellerOut):
+    children: list[ResellerTreeNode]
+    descendant_count: int
+    cycle_detected: bool
+
+
+class AbsentRemovalResult(BaseModel):
+    deleted: bool
+    reseller_id: int
+    resellers_deleted: int
+    users_deleted: int
+    financial_records_kept: int
+
+
+class ResellerEffectResult(BaseModel):
+    reseller_id: int
+    status: str
+    dry_run: bool | None = None
+    affected_users: int | None = None
+    restored_users: int | None = None
+    queued: bool | None = None
+    error: str | None = None
+
+
+class ResellerCapacityResult(BaseModel):
+    reseller_id: int
+    amount: int
+    max_users: int
+    max_active_users: int
+
+
+class ResellerAdminFlagResult(BaseModel):
+    reseller_id: int
+    can_add_admin: bool
+
+
+class ResellerTelegramResult(BaseModel):
+    reseller_id: int
+    name: str
+    registered: bool

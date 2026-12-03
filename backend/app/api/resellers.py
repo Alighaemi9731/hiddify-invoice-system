@@ -1,7 +1,7 @@
 """Resellers: list (with panel), detail, edit price / billing exclusion."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
 from sqlalchemy import case, false, func, or_, select, tuple_
 from sqlalchemy import delete as sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ from app.models import (
     UsageMeterEvent,
 )
 from app.models.enums import InvoiceStatus, PanelStatus
+from app.schemas import reseller as wire
 from app.schemas.reseller import (
     AbsentResellerOut,
     BumpLimitsBody,
@@ -255,7 +256,7 @@ async def list_absent_resellers(
     return out
 
 
-@router.delete("/{reseller_id}/absent")
+@router.delete("/{reseller_id}/absent", response_model=wire.AbsentRemovalResult, response_model_exclude_unset=True)
 async def delete_absent_reseller(
     reseller_id: int, force: bool = False, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -348,7 +349,7 @@ async def delete_absent_reseller(
     }
 
 
-@router.get("/tree")
+@router.get("/tree", response_model=list[wire.ResellerTreeNode], response_model_exclude_unset=True)
 async def reseller_tree(
     panel_id: int | None = None,
     q: str | None = Query(None),
@@ -519,7 +520,7 @@ async def update_reseller(
     return _to_out(r, panel.key, default_price, reasons=await restriction_reasons(session, [r.id]))
 
 
-@router.post("/{reseller_id}/enforce")
+@router.post("/{reseller_id}/enforce", response_model=wire.ResellerEffectResult, response_model_exclude_unset=True)
 async def enforce(
     reseller_id: int, dry_run: bool | None = None, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -535,7 +536,7 @@ async def enforce(
     }
 
 
-@router.post("/{reseller_id}/restore")
+@router.post("/{reseller_id}/restore", response_model=wire.ResellerEffectResult, response_model_exclude_unset=True)
 async def restore(reseller_id: int, session: AsyncSession = Depends(get_session)) -> dict:
     r = await session.get(Reseller, reseller_id)
     if not r:
@@ -550,11 +551,12 @@ async def restore(reseller_id: int, session: AsyncSession = Depends(get_session)
     }
 
 
-@router.post("/{reseller_id}/bump-limits")
+@router.post("/{reseller_id}/bump-limits", response_model=wire.ResellerCapacityResult, response_model_exclude_unset=True)
 async def bump_limits(
     reseller_id: int,
     body: BumpLimitsBody | None = Body(None),
     session: AsyncSession = Depends(get_session),
+    operation_key: str | None = Header(None, alias="Idempotency-Key", max_length=128),
 ) -> dict:
     """Add `amount` (default 100) to this admin's max_users AND max_active_users on the panel."""
     r = await session.get(Reseller, reseller_id)
@@ -562,7 +564,7 @@ async def bump_limits(
         raise HTTPException(404, "Reseller not found")
     amount = body.amount if body else 100
     try:
-        new_mu, new_mau = await admin_capacity.bump_limits(session, r, amount)
+        new_mu, new_mau = await admin_capacity.bump_limits(session, r, amount, request_key=operation_key if isinstance(operation_key, str) else None)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"اعمال روی پنل ناموفق بود: {exc}") from exc
     return {
@@ -571,7 +573,7 @@ async def bump_limits(
     }
 
 
-@router.post("/{reseller_id}/can-add-admin")
+@router.post("/{reseller_id}/can-add-admin", response_model=wire.ResellerAdminFlagResult, response_model_exclude_unset=True)
 async def set_can_add_admin(
     reseller_id: int, body: CanAddAdminBody, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -586,7 +588,7 @@ async def set_can_add_admin(
     return {"reseller_id": reseller_id, "can_add_admin": body.enabled}
 
 
-@router.post("/{reseller_id}/unbind-telegram")
+@router.post("/{reseller_id}/unbind-telegram", response_model=wire.ResellerTelegramResult, response_model_exclude_unset=True)
 async def unbind_telegram(
     reseller_id: int, session: AsyncSession = Depends(get_session)
 ) -> dict:

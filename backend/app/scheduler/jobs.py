@@ -175,10 +175,26 @@ async def daily_dunning_job() -> None:
         log.exception("daily_dunning_job failed")
 
 
+async def owner_broadcast_job() -> None:
+    from app.services import broadcast_queue
+
+    async with SessionLocal() as session:
+        try:
+            await broadcast_queue.process(session)
+        except Exception:
+            log.exception("owner_broadcast_job failed")
+
+
 async def enforcement_queue_job() -> None:
     try:
         async with SessionLocal() as session:
-            from app.services import billing_recovery, delivery, registration_policy
+            from app.services import (
+                billing_recovery,
+                delivery,
+                payments,
+                registration_policy,
+            )
+            await payments.process_settlement_restores(session)
             await billing_recovery.recover(session)
             await registration_policy.run(session)
             res = await enforcement.process_enforcement_queue(session)
@@ -508,6 +524,7 @@ def register(
     # job whose tick the loop missed by a second — fatal for the once-a-month invoicing. Give
     # each a generous grace (monthly the largest) and coalesce so a backlog runs once.
     specs = [
+        ("owner_broadcast", owner_broadcast_job, IntervalTrigger(seconds=10, start_date=_anchor(tz, 0), timezone=tz), 60),
         ("monthly_invoicing", monthly_invoicing_job,
          CronTrigger(day=cfg.invoice_day, hour=cfg.invoice_hour, minute=0, timezone=tz), 12 * 3600),
         ("daily_dunning", daily_dunning_job,

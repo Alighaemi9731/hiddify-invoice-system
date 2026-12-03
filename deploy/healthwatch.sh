@@ -15,13 +15,15 @@
 # again. State survives reboots in $STATE_DIR. Exit 0 = healthy, 1 = failing.
 #
 # Alert channel: the Telegram bot token from the app's .env (TELEGRAM_BOT_TOKEN) + the
-# owner chat id read from the DB (settings key owner_chat_id, plaintext). If either is
+# owner chat id cached during healthy probes. Root can supply dedicated settings
+# via /etc/hiddify-healthwatch.env. The outage path never queries the DB. If either is
 # unavailable the monitor still runs and logs — it never invents a channel.
 #
 # Installed by deploy/install.sh as hiddify-healthwatch.{service,timer}. Runbook:
 # docs/MONITORING.md
 # ============================================================================
 set -u
+umask 077
 
 REPO_DIR="${REPO_DIR:-/opt/hiddify-invoice-system}"
 ENV_FILE="$REPO_DIR/.env"
@@ -48,22 +50,34 @@ domain() {
   sed -n 's/^SERVER_DOMAIN=//p' "$ENV_FILE" 2>/dev/null | tr -d '"' | head -1
 }
 
-notify() {
-  local text="$1"
-  local token chat
-  token="$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$ENV_FILE" 2>/dev/null | tr -d '"' | head -1)"
+refresh_destination() {
+  local chat
   chat="$(cd "$REPO_DIR" 2>/dev/null && docker compose --env-file .env \
     -f deploy/docker-compose.prod.yml exec -T db sh -lc \
     'psql -U "${POSTGRES_USER:-invoice}" -d "${POSTGRES_DB:-invoice}" -tAc \
       "SELECT trim(both '\''\"'\'' from value::text) FROM settings WHERE key='\''owner_chat_id'\''"' \
     2>/dev/null | head -1)"
+  if [[ "$chat" =~ ^-?[0-9]+$ ]]; then
+    printf '%s\n' "$chat" > "$STATE_DIR/chat_id.new" && mv "$STATE_DIR/chat_id.new" "$STATE_DIR/chat_id"
+  fi
+}
+
+notify() {
+  local text="$1" token chat reply
+  token="${HEALTHWATCH_BOT_TOKEN:-$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$ENV_FILE" 2>/dev/null | tr -d '"' | head -1)}"
+  chat="${HEALTHWATCH_CHAT_ID:-$(cat "$STATE_DIR/chat_id" 2>/dev/null)}"
   if [ -z "$token" ] || [ -z "$chat" ]; then
     log "notify-skipped reason=no-token-or-chat token_present=$([ -n "$token" ] && echo 1 || echo 0) chat_present=$([ -n "$chat" ] && echo 1 || echo 0)"
     return 1
   fi
-  curl -fsS -m 15 "https://api.telegram.org/bot${token}/sendMessage" \
-    --data-urlencode "chat_id=${chat}" --data-urlencode "text=${text}" >/dev/null 2>&1 \
-    && log "notify-sent" || log "notify-FAILED"
+  if reply=$(curl -fsS -m 15 "https://api.telegram.org/bot${token}/sendMessage" \
+      --data-urlencode "chat_id=${chat}" --data-urlencode "text=${text}" 2>/dev/null) &&
+      python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("ok") is not True)' <<< "$reply"; then
+    log "notify-sent"
+    return 0
+  fi
+  log "notify-FAILED"
+  return 1
 }
 
 D="$(domain)"
@@ -73,7 +87,7 @@ if [ -z "$D" ]; then
 fi
 
 START=$(date +%s%3N 2>/dev/null || date +%s000)
-BODY="$(curl -fsS -m "$TIMEOUT" "https://$D/health" 2>/tmp/healthwatch.err)"
+BODY="$(curl -fsS -m "$TIMEOUT" "https://$D/health" 2>"$STATE_DIR/probe.err")"
 RC=$?
 END=$(date +%s%3N 2>/dev/null || date +%s000)
 MS=$((END - START))
@@ -97,16 +111,21 @@ if [ $RC -eq 0 ]; then
     *) STATUS="degraded" DETAIL="database-not-ok" ;;
   esac
 else
-  DETAIL="curl-rc=$RC $(tr -d '\n' < /tmp/healthwatch.err 2>/dev/null | head -c 120)"
+  DETAIL="curl-rc=$RC $(tr -d '\n' < "$STATE_DIR/probe.err" 2>/dev/null | head -c 120)"
 fi
 
 FAILS=$(cat "$FAILS_F" 2>/dev/null || echo 0)
 if [ "$STATUS" = "ok" ]; then
+  if [ -z "${HEALTHWATCH_CHAT_ID:-}" ] && { [ ! -s "$STATE_DIR/chat_id" ] ||
+       [ -n "$(find "$STATE_DIR/chat_id" -mmin +60 -print 2>/dev/null)" ]; }; then
+    refresh_destination
+  fi
   log "ok ms=$MS"
   echo 0 > "$FAILS_F"
   if [ -f "$WASDOWN_F" ]; then
-    rm -f "$WASDOWN_F" "$LASTALERT_F"
-    notify "✅ سامانهٔ فاکتور دوباره در دسترس است (https://$D — ${MS}ms)."
+    if notify "✅ سامانهٔ فاکتور دوباره در دسترس است (https://$D — ${MS}ms)."; then
+      rm -f "$WASDOWN_F" "$LASTALERT_F"
+    fi
   fi
   exit 0
 fi
@@ -119,12 +138,13 @@ if [ "$FAILS" -ge "$ALERT_AFTER" ]; then
   NOW=$(date +%s)
   LAST=$(cat "$LASTALERT_F" 2>/dev/null || echo 0)
   if [ $((NOW - LAST)) -ge $((REALERT_HOURS * 3600)) ]; then
-    echo "$NOW" > "$LASTALERT_F"
-    touch "$WASDOWN_F"
-    notify "🚨 پایش بیرونی: سامانهٔ فاکتور در دسترس نیست یا ناسالم است.
+    if notify "🚨 پایش بیرونی: سامانهٔ فاکتور در دسترس نیست یا ناسالم است.
 وضعیت: $STATUS $DETAIL
 آدرس: https://$D
-${FAILS} بررسی متوالی ناموفق. راهنما: docs/MONITORING.md"
+${FAILS} بررسی متوالی ناموفق. راهنما: docs/MONITORING.md"; then
+      echo "$NOW" > "$LASTALERT_F"
+      touch "$WASDOWN_F"
+    fi
   fi
 fi
 exit 1

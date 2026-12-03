@@ -267,6 +267,8 @@ class Health:
     enforce_failed: int = 0
     pending_payments: int = 0
     last_backup: str | None = None
+    last_offsite_backup: str | None = None
+    last_backup_drill: str | None = None
 
 
 async def health(session: AsyncSession) -> Health:
@@ -319,8 +321,12 @@ async def health(session: AsyncSession) -> Health:
     # Source of truth: the timestamp stamped on every SUCCESSFUL backup (the auto-backup streams
     # to Telegram and never writes a zip to disk, so the disk folder can't be trusted). Fall back
     # to any on-disk zip only for installs that haven't produced a stamped backup yet.
-    stamp = str(await settings_service.get(session, "last_backup_at", "") or "")
+    stamp = str(await settings_service.get(session, "last_backup_built_at", "") or "")
     h.last_backup = _format_backup_stamp(stamp) or _latest_backup_label()
+    offsite = str(await settings_service.get(session, "last_backup_offsite_at", "") or "")
+    tested = str(await settings_service.get(session, "last_backup_drill_at", "") or "")
+    h.last_offsite_backup = _format_backup_stamp(offsite)
+    h.last_backup_drill = _format_backup_stamp(tested)
     return h
 
 
@@ -363,7 +369,9 @@ def render_health(h: Health) -> str:
         lines.append(f"❌ اقدامات ناموفق (نیازمندِ بررسی): {h.enforce_failed}")
     if h.pending_payments:
         lines.append(f"💳 پرداخت‌های در انتظارِ تأیید: {h.pending_payments}")
-    lines.append(f"🗄 آخرین پشتیبان: {h.last_backup or '—'}")
+    lines.append(f"🗄 ساخت محلی پشتیبان: {h.last_backup or '—'}")
+    lines.append(f"• تحویل کامل تلگرام: {h.last_offsite_backup or '—'}")
+    lines.append(f"• بازیابی آزمایشی: {h.last_backup_drill or '—'}")
     return "\n".join(lines)
 
 

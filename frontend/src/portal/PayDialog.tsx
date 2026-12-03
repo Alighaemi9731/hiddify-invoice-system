@@ -1,4 +1,5 @@
-import { useState } from "react";
+import type { PortalPaymentOptions, PortalPaymentOptionsAll } from "../api/financialContracts";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogContent, DialogTitle,
   Divider, IconButton, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
@@ -56,8 +57,8 @@ function CopyRow({ label, value, show }: { label: string; value: string; show: (
 }
 
 export default function PayDialog({
-  invoice, payAll, onClose,
-}: { invoice: PortalInvoice | null; payAll?: boolean; onClose: () => void }) {
+  invoice, payAll, onClose, onSuccess,
+}: { invoice: PortalInvoice | null; payAll?: boolean; onClose: () => void; onSuccess: (message: string) => void }) {
   const open = !!invoice || !!payAll;
   const xsFull = useXsFullScreen();
   const qc = useQueryClient();
@@ -66,35 +67,28 @@ export default function PayDialog({
   const [txid, setTxid] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // Single-invoice options OR all-payable options (one transfer settles them all).
-  const { data: raw, isLoading, isError } = useQuery({
+  const { data: raw, isFetching, isError, refetch } = useQuery<PortalPaymentOptions | PortalPaymentOptionsAll>({
     queryKey: payAll ? ["portal-pay-options-all"] : ["portal-pay-options", invoice?.id],
-    queryFn: (): Promise<any> => (payAll ? portalPayOptionsAll() : portalPayOptions(invoice!.id)),
-    enabled: open,
+    queryFn: () => (payAll ? portalPayOptionsAll() : portalPayOptions(invoice!.id)),
+    enabled: open, placeholderData: undefined, staleTime: 0, refetchOnMount: "always",
   });
-  // Normalize both shapes into one: amounts, methods, the target invoice ids, and gating.
-  const opts = raw
-    ? payAll
-      ? {
-          amount_toman: (raw as any).total_amount_toman,
-          amount_usdt: (raw as any).total_amount_usdt,
-          methods: (raw as any).methods,
-          invoice_ids: (raw as any).invoice_ids as number[],
-          count: (raw as any).count as number,
-          pending: false,
-          payable: (raw as any).count > 0,
-        }
-      : {
-          amount_toman: (raw as any).invoice.amount_toman,
-          amount_usdt: (raw as any).invoice.amount_usdt,
-          methods: (raw as any).methods,
-          invoice_ids: [(raw as any).invoice.id] as number[],
-          count: 1,
-          pending: (raw as any).pending as boolean,
-          payable: (raw as any).payable as boolean,
-        }
-    : null;
+  const all = raw && "invoice_ids" in raw ? raw : null;
+  const single = raw && "invoice" in raw && raw.invoice.id === invoice?.id ? raw : null;
+  const opts = isFetching ? null : payAll && all
+    ? { amount_toman: all.total_amount_toman, amount_usdt: all.total_amount_usdt, methods: all.methods,
+        invoice_ids: all.invoice_ids, count: all.count, pending: false, payable: all.count > 0 }
+    : !payAll && single
+      ? { amount_toman: single.invoice.amount_toman, amount_usdt: single.invoice.amount_usdt,
+          methods: single.methods, invoice_ids: [single.invoice.id], count: 1,
+          pending: single.pending, payable: single.payable }
+      : null;
 
   const m = opts?.methods;
   const canTxid = !!(m?.usdt || m?.ton || m?.avax);
@@ -108,55 +102,57 @@ export default function PayDialog({
   const effChain = chainOptions.includes(chain) ? chain : chainOptions[0] || "bsc";
 
   const finish = (msg: string) => {
-    show(msg, "success");
+    if (!mounted.current) return;
+    onSuccess(msg);
     qc.invalidateQueries({ queryKey: ["portal-invoices"] });
     qc.invalidateQueries({ queryKey: ["portal-payments"] });
     qc.invalidateQueries({ queryKey: ["portal-pay-options"] });
     qc.invalidateQueries({ queryKey: ["portal-pay-options-all"] });
     setTxid(""); setFile(null);
-    setTimeout(onClose, 800);
+    onClose();
   };
 
   const submitTxid = async () => {
     if (!opts || !txid.trim()) { show("شناسهٔ تراکنش را وارد کنید", "warning"); return; }
     setBusy(true);
     try {
-      const r = await portalPayTxid({ invoice_ids: opts.invoice_ids, txid: txid.trim(), chain: effChain });
+      const r = await portalPayTxid({ invoice_ids: opts.invoice_ids, expected_toman: opts.amount_toman, pay_all: !!payAll, txid: txid.trim(), chain: effChain });
       // `message` was written before the on-chain check ran; when the check settled the payment
       // outright, say so instead of "waiting for review".
       if (r.status === "ok" || r.status === "reopened") {
         finish(r.auto_confirmed
           ? "✅ واریزی شما روی زنجیره بررسی و تأیید شد؛ فاکتور تسویه شد."
           : r.message);
-      } else show(r.message, "warning");
+      } else { show(r.message, "warning"); if (r.status === "quote_changed") { setFile(null); setTxid(""); void refetch(); } }
     } catch (e) { show(errMsg(e), "error"); }
-    finally { setBusy(false); }
+    finally { if (mounted.current) setBusy(false); }
   };
 
   const submitReceipt = async () => {
     if (!opts || !file) { show("یک تصویر رسید انتخاب کنید", "warning"); return; }
     setBusy(true);
     try {
-      const r = await portalPayScreenshot(opts.invoice_ids, file);
+      const r = await portalPayScreenshot(opts.invoice_ids, file, opts.amount_toman, !!payAll);
       if (r.status === "ok") finish(r.message);
-      else show(r.message, "warning");
+      else { show(r.message, "warning"); if (r.status === "quote_changed") { setFile(null); setTxid(""); void refetch(); } }
     } catch (e) { show(errMsg(e), "error"); }
-    finally { setBusy(false); }
+    finally { if (mounted.current) setBusy(false); }
   };
 
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth fullScreen={xsFull}>
       {toast}
-      <DialogTitle sx={{ fontWeight: 800 }}>
+      <DialogTitle sx={{ fontWeight: 800, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         {payAll
           ? `پرداخت همهٔ بدهی${opts && opts.count > 1 ? ` (${opts.count} فاکتور)` : ""}`
           : `پرداخت فاکتور ${invoice?.period_label ?? ""}`}
+        <Button onClick={onClose}>بستن</Button>
       </DialogTitle>
       <DialogContent dividers>
-        {isLoading ? (
+        {isFetching ? (
           <Box sx={{ display: "grid", placeItems: "center", py: 4 }}><CircularProgress /></Box>
         ) : isError || !opts ? (
-          <Alert severity="error">خطا در بارگذاری اطلاعات پرداخت.</Alert>
+          <Alert severity="error" action={<Button onClick={() => refetch()}>تلاش مجدد</Button>}>خطا در بارگذاری اطلاعات پرداخت.</Alert>
         ) : opts.pending ? (
           <Alert severity="info">برای این فاکتور قبلاً پرداختی ثبت شده و در انتظار تأیید است.</Alert>
         ) : !opts.payable ? (

@@ -40,6 +40,7 @@ export const fmtDateTime = (s?: string | null) => {
 export const INVOICE_STATUS_FA: Record<string, string> = {
   draft: "پیش‌نویس",
   sent: "ارسال‌شده",
+  issued: "صادرشده",
   paid: "پرداخت‌شده",
   overdue: "سررسید گذشته",
   enforced: "مسدود",
@@ -60,4 +61,9 @@ export const PAYMENT_METHOD_FA: Record<string, string> = {
   avax_txid: "AVAX (شناسهٔ تراکنش)",
   manual: "دستی",
   screenshot: "رسید تصویری",
+};
+
+export const INVOICE_DELIVERY_FA: Record<string, string> = {
+  delivered: "تحویل‌شده", undelivered: "تحویل‌نشده", unknown: "نسخهٔ تحویل نامشخص",
+  not_applicable: "در انتظار صدور",
 };

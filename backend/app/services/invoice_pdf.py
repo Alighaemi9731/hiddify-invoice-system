@@ -126,16 +126,20 @@ async def render_invoice_node_pdfs(
         return []
     panel = await session.get(Panel, inv.panel_id)
     owner_name = await settings_service.get(session, "owner_name", "") or ""
+    return await render_node_documents(inv, grouped, panel.key if panel else "", owner_name)
+
+
+async def render_node_documents(inv: Invoice, grouped: list[dict], panel_label: str, owner_name: str) -> list[tuple[str, str]]:
     title = f"فاکتور دورهٔ {inv.period_label}"
     docs: list[tuple[str, str]] = []
     for idx, g in enumerate(grouped):
         node_name, is_own, gl = g["name"], g["is_own"], g["lines"]
-        total = round(sum(float(ln["usage_gb"]) for ln in gl), 3)
+        total = round(sum(float(ln["usage_gb"]) for ln in gl), 3) if gl else float(inv.usage_gb)
         safe = _safe_name(node_name)
-        out_path = f"data/invoices/{inv.period_label}/inv{inv.id}_n{idx}_{safe}_{inv.period_label}.pdf"
+        out_path = f"data/invoices/{inv.period_label}/inv{inv.id}_v{inv.content_version}_n{idx}_{safe}_{inv.period_label}.pdf"
         await _build_pdf(
             out_path,
-            reseller_name=node_name, panel_label=panel.key if panel else "",
+            reseller_name=node_name, panel_label=panel_label,
             period_label=inv.period_label, period_start=inv.period_start, period_end=inv.period_end,
             lines=gl,
             total_gb=total, owner_name=owner_name, invoice_title=title,
@@ -156,6 +160,10 @@ async def invoice_node_breakdown(
     the shape of `reseller_report.interim_breakdown` so the invoice text breakdown is authoritative
     (sums to the locked total) instead of a live recompute. None when the invoice has no lines."""
     grouped = await _grouped_invoice_lines(session, inv, reseller)
+    return grouped_breakdown(grouped)
+
+
+def grouped_breakdown(grouped: list[dict]) -> dict | None:
     if not grouped:
         return None
     own = {"gb": 0.0, "users": 0}

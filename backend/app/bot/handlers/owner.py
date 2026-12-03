@@ -350,7 +350,7 @@ async def cb_owner_bump(cb: CallbackQuery) -> None:
             await cb.answer("نماینده پیدا نشد.", show_alert=True)
             return
         try:
-            new_mu, _new_mau = await admin_capacity.bump_limits(s, r, amount)
+            new_mu, _new_mau = await admin_capacity.bump_limits(s, r, amount, request_key=f"bot:{cb.id}")
         except Exception as exc:  # noqa: BLE001
             await cb.message.answer(f"❌ افزایش ظرفیت ناموفق بود: {exc}")
             await cb.answer()
@@ -376,7 +376,7 @@ async def cb_cap_approve(cb: CallbackQuery) -> None:
             return
         rname = r.name
         try:
-            new_mu, _new_mau = await admin_capacity.bump_limits(s, r, amount)
+            new_mu, _new_mau = await admin_capacity.bump_limits(s, r, amount, request_key=f"approval:{cb.from_user.id}:{cb.message.message_id}")
         except Exception as exc:  # noqa: BLE001
             await cb.answer(f"ناموفق: {exc}", show_alert=True)
             return

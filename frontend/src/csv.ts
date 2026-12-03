@@ -13,7 +13,11 @@ export function downloadCsv(
     r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","),
   );
   const csv = "﻿" + [headers.join(","), ...lines].join("\n");
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  downloadCsvBlob(filename, new Blob([csv], { type: "text/csv;charset=utf-8" }));
+}
+
+export function downloadCsvBlob(filename: string, data: Blob): void {
+  const url = URL.createObjectURL(data);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;

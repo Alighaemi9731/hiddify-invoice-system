@@ -16,8 +16,12 @@ from app.models import EndUserSnapshot, Invoice, Panel, Reseller, SyncRun
 from app.models.enums import InvoiceStatus, PanelStatus
 from app.schemas.panel import (
     PanelCreate,
+    PanelMaintenanceOut,
     PanelMaintenanceUpdate,
     PanelOut,
+    PanelPreflightOut,
+    PanelSyncAccepted,
+    PanelSyncAllAccepted,
     PanelUpdate,
     SyncRunOut,
     SyncTestResult,
@@ -373,7 +377,7 @@ async def _sync_all_bg() -> None:
         log.exception("background sync-all failed")
 
 
-@router.post("/{panel_id}/sync")
+@router.post("/{panel_id}/sync", response_model=PanelSyncAccepted, response_model_exclude_unset=True)
 async def sync_panel(
     panel_id: int, background: BackgroundTasks, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -388,7 +392,7 @@ async def sync_panel(
     return {"status": "started", "panel_id": panel_id}
 
 
-@router.post("/sync-all")
+@router.post("/sync-all", response_model=PanelSyncAllAccepted, response_model_exclude_unset=True)
 async def sync_all(background: BackgroundTasks, session: AsyncSession = Depends(get_session)) -> dict:
     panels = (await session.execute(select(Panel).where(Panel.enabled.is_(True)))).scalars().all()
     background.add_task(_sync_all_bg)
@@ -426,7 +430,7 @@ async def test_connection(
         return SyncTestResult(ok=False, error=str(exc)[:500])
 
 
-@router.get("/{panel_id}/preflight")
+@router.get("/{panel_id}/preflight", response_model=PanelPreflightOut, response_model_exclude_unset=True)
 async def panel_preflight(panel_id: int, session: AsyncSession = Depends(get_session)) -> dict:
     from app.services.panel_preflight import inspect_panel
 
@@ -437,7 +441,7 @@ async def panel_preflight(panel_id: int, session: AsyncSession = Depends(get_ses
         raise HTTPException(502, "بررسی سازگاری پنل ناموفق بود") from exc
 
 
-@router.post("/{panel_id}/maintenance")
+@router.post("/{panel_id}/maintenance", response_model=PanelMaintenanceOut, response_model_exclude_unset=True)
 async def panel_maintenance(
     panel_id: int, body: PanelMaintenanceUpdate, session: AsyncSession = Depends(get_session),
 ) -> dict:

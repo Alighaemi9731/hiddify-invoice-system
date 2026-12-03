@@ -11,7 +11,16 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import CheckConstraint, Date, DateTime, Index, Integer, Numeric, String
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Index,
+    Integer,
+    Numeric,
+    String,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -52,3 +61,16 @@ class FinancialRecord(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(16), default="", index=True)
     paid_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     txid: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+class FinancialCorrection(Base):
+    """Evidence of a particular historical correction authorized by an owner."""
+    __tablename__ = "financial_corrections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    invoice_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    before: Mapped[dict] = mapped_column(JSON, nullable=False)
+    after: Mapped[dict] = mapped_column(JSON, nullable=False)
+    corrected_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)

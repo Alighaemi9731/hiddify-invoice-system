@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.security import get_current_subject
+from app.schemas import setting as wire
 from app.schemas.setting import SettingOut, SettingsBulkUpdate, SettingUpdate
 from app.services import settings_service
 
@@ -87,7 +88,7 @@ async def list_settings(session: AsyncSession = Depends(get_session)) -> list[Se
     return [SettingOut(**row) for row in await settings_service.all_for_api(session)]
 
 
-@router.get("/schedule")
+@router.get("/schedule", response_model=wire.ScheduleState)
 async def schedule_status(session: AsyncSession = Depends(get_session)) -> dict:
     """Read worker-reported state; importing a scheduler here cannot inspect another process."""
     from app.models import MonthlyBillingRun, Setting
@@ -121,7 +122,7 @@ async def schedule_status(session: AsyncSession = Depends(get_session)) -> dict:
     }
 
 
-@router.put("", response_model=dict)
+@router.put("", response_model=wire.SettingUpdateResult)
 async def update_one(body: SettingUpdate, session: AsyncSession = Depends(get_session)) -> dict:
     # Skip masked secret values that weren't changed (frontend sends the mask back).
     try:
@@ -136,7 +137,7 @@ async def update_one(body: SettingUpdate, session: AsyncSession = Depends(get_se
     return {"status": "ok", "key": body.key}
 
 
-@router.patch("", response_model=dict)
+@router.patch("", response_model=wire.SettingsBulkResult)
 async def update_bulk(
     body: SettingsBulkUpdate, session: AsyncSession = Depends(get_session)
 ) -> dict:

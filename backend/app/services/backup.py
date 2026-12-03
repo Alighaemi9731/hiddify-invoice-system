@@ -55,7 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import __version__
 from app.core.config import settings as boot
 from app.models import Setting
-from app.services import restart_signal, settings_service
+from app.services import backup_envelope, restart_signal, settings_service
 
 log = logging.getLogger("backup")
 
@@ -119,7 +119,7 @@ def _encrypt_archive(zip_bytes: bytes, passphrase: str) -> bytes:
 
 
 def _is_encrypted(data: bytes) -> bool:
-    return data[: len(_ENC_MAGIC)] == _ENC_MAGIC
+    return data[: len(_ENC_MAGIC)] in (_ENC_MAGIC, backup_envelope.MAGIC)
 
 
 def _decrypt_archive(data: bytes, passphrase: str | None) -> bytes:
@@ -409,9 +409,9 @@ async def create_backup_file(
             if db_source.parent == workdir:
                 db_source.unlink(missing_ok=True)  # the dump is inside the zip now — free the disk
             if passphrase:
-                # Fernet has no streaming API, so this DOES load the archive. That is the
-                # compressed artifact (single-digit MB), not the raw dump.
-                archive.write_bytes(_encrypt_archive(archive.read_bytes(), passphrase))
+                sealed = workdir / "encrypted"
+                backup_envelope.encrypt(archive, sealed, lambda salt: _derive_key(passphrase, salt))
+                os.replace(sealed, archive)
             return archive
         except Exception:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -441,6 +441,19 @@ def _pg_url() -> str:
     return boot.sqlalchemy_url.replace("+asyncpg", "")
 
 
+def _libpq_env(url: str) -> tuple[str, dict[str, str]]:
+    from urllib.parse import unquote, urlsplit
+
+    parsed = urlsplit(url)
+    env = os.environ.copy()
+    if parsed.password is None:
+        return url, env
+    env["PGPASSWORD"] = unquote(parsed.password)
+    login, _, address = parsed.netloc.rpartition("@")
+    user = login.partition(":")[0]
+    return parsed._replace(netloc=f"{user}@{address}").geturl(), env
+
+
 def _pg_dump_to_file(dest: Path) -> None:
     """Run pg_dump writing its SQL DIRECTLY into `dest`. Raises `BackupError` on any failure so
     the caller never builds a dump-less archive.
@@ -455,12 +468,13 @@ def _pg_dump_to_file(dest: Path) -> None:
     """
     import subprocess
 
+    url, env = _libpq_env(_pg_url())
     try:
         with dest.open("wb") as fh:
             out = subprocess.run(
                 # --clean --if-exists so the dump drops+recreates objects on restore.
-                ["pg_dump", "--no-owner", "--clean", "--if-exists", "--dbname", _pg_url()],
-                stdout=fh, stderr=subprocess.PIPE, timeout=300,
+                ["pg_dump", "--no-owner", "--clean", "--if-exists", "--dbname", url],
+                stdout=fh, stderr=subprocess.PIPE, timeout=300, env=env,
             )
     except FileNotFoundError as exc:
         raise BackupError("ابزار pg_dump روی سرور یافت نشد؛ پشتیبان‌گیری ممکن نیست.") from exc
@@ -529,7 +543,7 @@ def _save_pre_restore_dump() -> Path | None:
     return out
 
 
-def _pg_restore(sql: bytes) -> bool:
+def _pg_restore(sql: bytes | Path) -> bool:
     """Import a pg_dump SQL file into the live database via psql, atomically. Returns success.
 
     First takes a pre-restore safety dump, then terminates other DB connections (the
@@ -541,28 +555,30 @@ def _pg_restore(sql: bytes) -> bool:
 
     # Clean-slate the schema first (atomic, within the same transaction as the import), so the
     # dump's --clean drop-ordering can't fail on cross-table FK→PK dependencies.
-    sql = _restore_sql(sql)
-    _save_pre_restore_dump()
+    if _save_pre_restore_dump() is None:
+        return False
+    url, env = _libpq_env(_pg_url())
     try:
-        subprocess.run(
-            ["psql", "--dbname", _pg_url(), "-c", _TERMINATE_SQL],
-            capture_output=True, timeout=60,
-        )
-        out = subprocess.run(
-            # --single-transaction: the entire dump (incl. the schema reset above) is one
-            # transaction → all-or-nothing. ON_ERROR_STOP=1: a failed statement aborts (→ rollback)
-            # and is reported as failure (caller keeps the .sql for manual import), never a false
-            # "ok" or a half-dropped DB.
-            ["psql", "--dbname", _pg_url(), "--single-transaction",
-             "-v", "ON_ERROR_STOP=1"],
-            input=sql, capture_output=True, timeout=300,
-        )
-        if out.returncode != 0:
-            log.warning("psql restore failed (rolled back): %s", (out.stderr or b"")[:300])
+        subprocess.run(["psql", "--dbname", url, "-c", _TERMINATE_SQL],
+                       capture_output=True, timeout=60, check=True, env=env)
+        args = ["psql", "--dbname", url, "--single-transaction", "-v", "ON_ERROR_STOP=1"]
+        with tempfile.TemporaryFile() as output:
+            if isinstance(sql, Path):
+                out = subprocess.run([*args, "-f", str(sql)], stdout=subprocess.DEVNULL,
+                                     stderr=output, timeout=300, env=env)
+            else:
+                out = subprocess.run(args, input=_restore_sql(sql), stdout=subprocess.DEVNULL,
+                                     stderr=output, timeout=300, env=env)
+            if out.returncode != 0:
+                log.warning("psql restore failed and rolled back (exit %s)", out.returncode)
         return out.returncode == 0
     except Exception:  # noqa: BLE001
         log.warning("psql restore unavailable", exc_info=True)
         return False
+
+
+async def mark_backup_event(session: AsyncSession, event: str) -> None:
+    await settings_service.set_value(session, event, dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
 
 
 async def mark_backup_done(session: AsyncSession) -> None:
@@ -571,6 +587,7 @@ async def mark_backup_done(session: AsyncSession) -> None:
     The normal auto-backup streams straight to the owner's Telegram and never writes a zip to
     disk, so the health label can't be derived from the disk folder — this timestamp is the
     source of truth. Follows the `toman_per_usdt_auto_at` precedent (ISO, UTC, seconds)."""
+    await mark_backup_event(session, "last_backup_offsite_at")
     await settings_service.set_value(
         session, "last_backup_at",
         dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -740,16 +757,20 @@ def _finalize_restore_key(old_key: str, db_url: str) -> str:
 
 
 # ------------------------------- restore -------------------------------
-def _open_validated_zip(zip_bytes: bytes) -> zipfile.ZipFile:
+def _open_validated_zip(zip_bytes: bytes | Path) -> zipfile.ZipFile:
     """Open the archive after enforcing size/member/decompression-bomb limits."""
-    if len(zip_bytes) > MAX_ARCHIVE_BYTES:
+    size = zip_bytes.stat().st_size if isinstance(zip_bytes, Path) else len(zip_bytes)
+    if size > MAX_ARCHIVE_BYTES:
         raise ValueError("حجم فایل پشتیبان بیش از حد مجاز است.")
     try:
-        z = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        z = zipfile.ZipFile(zip_bytes if isinstance(zip_bytes, Path) else io.BytesIO(zip_bytes))
     except zipfile.BadZipFile as exc:
         raise ValueError("فایل پشتیبان معتبر نیست (zip خراب است).") from exc
 
     total = 0
+    if len(set(z.namelist())) != len(z.infolist()):
+        z.close()
+        raise ValueError("عضو تکراری در آرشیو.")
     for info in z.infolist():
         name = info.filename
         # Reject anything outside the known, flat member set (also blocks zip-slip paths).
@@ -781,6 +802,13 @@ def restore_from_zip(zip_bytes: bytes, *, passphrase: str | None = None) -> dict
     restore writes a restart marker so the peer process restarts too. The restored
     SECRET_KEY is persisted ONLY after the DB restore succeeds, so a failed restore never
     leaves a new key against an unchanged database."""
+    if zip_bytes.startswith(backup_envelope.MAGIC):
+        if len(zip_bytes) > MAX_ARCHIVE_BYTES:
+            raise ValueError("حجم فایل پشتیبان بیش از حد مجاز است.")
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "backup"
+            source.write_bytes(zip_bytes)
+            return restore_from_file(source, passphrase=passphrase)
     zip_bytes = _decrypt_archive(zip_bytes, passphrase)
     sqlite = _sqlite_path()
     with _open_validated_zip(zip_bytes) as z:
@@ -832,3 +860,89 @@ def restore_from_zip(zip_bytes: bytes, *, passphrase: str | None = None) -> dict
                     "note": "بازیابی خودکار ناموفق بود (دیتابیس بدون تغییر ماند)؛ این فایل را با psql وارد کنید.",
                     "meta": meta}
     raise ValueError("محتوای پشتیبان با نوع دیتابیس فعلی سازگار نیست")
+
+
+def restore_from_file(source: Path, *, passphrase: str | None = None, drill_url: str | None = None) -> dict:
+    """Authenticate and stage the archive completely before touching the database."""
+    if source.stat().st_size > MAX_ARCHIVE_BYTES:
+        raise ValueError("حجم فایل پشتیبان بیش از حد مجاز است.")
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=_TMP_PREFIX, dir=BACKUP_DIR) as directory:
+        work = Path(directory)
+        with source.open("rb") as file:
+            header = file.read(len(_ENC_MAGIC))
+        archive = source
+        if header in (backup_envelope.MAGIC, _ENC_MAGIC):
+            if not passphrase:
+                raise ValueError("گذرواژهٔ پشتیبان لازم است.")
+            archive = work / "backup.zip"
+            if header == backup_envelope.MAGIC:
+                backup_envelope.decrypt(source, archive, lambda salt: _derive_key(passphrase, salt), MAX_ARCHIVE_BYTES)
+            else:
+                backup_envelope.decrypt_legacy(source, archive, lambda salt: _derive_key(passphrase, salt), work)
+        with _open_validated_zip(archive) as zip_file:
+            names = set(zip_file.namelist())
+            if "meta.json" not in names or zip_file.getinfo("meta.json").file_size > 1 << 20:
+                raise ValueError("فرادادهٔ پشتیبان معتبر نیست.")
+            meta = json.loads(zip_file.read("meta.json"))
+            if not isinstance(meta, dict):
+                raise ValueError("ساختار فرادادهٔ پشتیبان معتبر نیست.")
+            old_key = meta.get("secret_key") or ""
+            sqlite = _sqlite_path()
+            if drill_url is None and sqlite is not None and "db.sqlite" in names:
+                db_file = work / "db.sqlite"
+                with zip_file.open("db.sqlite") as src, db_file.open("wb") as target:
+                    shutil.copyfileobj(src, target, 1 << 20)
+                with db_file.open("rb") as file:
+                    _validate_sqlite(file.read(len(_SQLITE_MAGIC)))
+                if sqlite.exists():
+                    shutil.copy(sqlite, sqlite.with_suffix(".sqlite.pre-restore"))
+                staged = sqlite.with_suffix(".sqlite.restore")
+                shutil.copyfile(db_file, staged)
+                os.replace(staged, sqlite)
+                _finalize_restore_key(old_key, f"sqlite+aiosqlite:///{sqlite}")
+            elif (sqlite is None or drill_url is not None) and "db.sql" in names:
+                raw = work / "db.sql"
+                with zip_file.open("db.sql") as src, raw.open("wb") as target:
+                    shutil.copyfileobj(src, target, 1 << 20)
+                _validate_dump_file(raw)
+                prepared = work / "prepared.sql"
+                with raw.open("rb") as src, prepared.open("wb") as target:
+                    target.write(_RESET_SCHEMA)
+                    while line := src.readline(1 << 20):
+                        if not _PG17_ONLY_SET.fullmatch(line):
+                            target.write(line)
+                if drill_url is not None:
+                    return _restore_drill(prepared, drill_url)
+                if not _pg_restore(prepared):
+                    raise ValueError("بازیابی انجام نشد. نسخهٔ ایمنی و گزارش سرویس را بررسی کنید.")
+                _finalize_restore_key(old_key, boot.sqlalchemy_url)
+            else:
+                raise ValueError("محتوای پشتیبان با نوع دیتابیس فعلی سازگار نیست.")
+        restart_signal.request_restart(dt.datetime.now(dt.timezone.utc).isoformat())
+        return {"status": "ok", "db_kind": "sqlite" if sqlite else "postgres", "restored": True}
+
+
+def _restore_drill(sql: Path, url: str) -> dict:
+    """Import once into an explicitly named, empty PostgreSQL database and query the restored ledger."""
+    import subprocess
+    from urllib.parse import urlparse
+
+    target = urlparse(url)
+    if target.scheme not in ("postgresql", "postgres") or not target.path.startswith("/invoice_restore_drill"):
+        raise ValueError("Use a separate, empty PostgreSQL database named invoice_restore_drill*.")
+    safe_url, env = _libpq_env(url)
+    command = ["psql", "-X", "--dbname", safe_url, "-v", "ON_ERROR_STOP=1"]
+    probe = "SELECT current_database(), count(*) FROM pg_tables WHERE schemaname = 'public';"
+    initial = subprocess.run([*command, "-At", "-c", probe], capture_output=True, check=True, timeout=30, env=env)
+    database, _, tables = initial.stdout.decode().strip().partition("|")
+    if database != target.path[1:] or tables != "0":
+        raise ValueError("The drill destination must be empty.")
+    with tempfile.TemporaryFile() as logs:
+        subprocess.run([*command, "--single-transaction", "-f", str(sql)],
+                       stdout=subprocess.DEVNULL, stderr=logs, check=True, timeout=300, env=env)
+    ledger = subprocess.run([*command, "-At", "-c",
+        "SELECT count(*), coalesce(sum(amount_toman), 0), count(*) FILTER (WHERE status='paid') FROM financial_records;"],
+        capture_output=True, check=True, timeout=30, env=env)
+    records, amount, paid = ledger.stdout.decode().strip().split("|")
+    return {"status": "verified", "records": int(records), "amount_toman": amount, "paid": int(paid)}

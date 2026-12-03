@@ -271,6 +271,7 @@ After=docker.service network-online.target
 [Service]
 Type=oneshot
 Environment=REPO_DIR=$REPO_DIR
+EnvironmentFile=-/etc/hiddify-healthwatch.env
 ExecStart=/usr/bin/env bash $REPO_DIR/deploy/healthwatch.sh
 UNIT
   cat > /etc/systemd/system/hiddify-healthwatch.timer <<UNIT

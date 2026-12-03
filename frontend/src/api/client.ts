@@ -1,3 +1,5 @@
+import type { FinancialRecordOut, InvoiceDetail, InvoiceOut, PaymentOut } from "./financialContracts";
+import { capacityRequest } from "./capacityRequest";
 import axios from "axios";
 
 import { queryClient } from "./queryClient";
@@ -32,7 +34,7 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (r) => r,
   (err) => {
-    if (err?.response?.status === 401 && getToken()) {
+    if (err?.response?.status === 401 && getToken() && err.config?.headers?.Authorization === `Bearer ${getToken()}`) {
       setToken(null);
       // Drop the whole react-query cache: after a re-login the app must refetch, not
       // serve pre-logout invoice/payment data (possibly another era of the account).
@@ -232,7 +234,8 @@ export const enforceReseller = (id: number, dry_run?: boolean) =>
 export const restoreReseller = (id: number) =>
   api.post(`/api/resellers/${id}/restore`).then((r) => r.data);
 export const bumpResellerLimits = (id: number, amount: number) =>
-  api.post(`/api/resellers/${id}/bump-limits`, { amount }).then((r) => r.data);
+  capacityRequest("owner", id, amount, key =>
+    api.post(`/api/resellers/${id}/bump-limits`, { amount }, { headers: { "Idempotency-Key": key } }).then(r => r.data));
 export const setResellerCanAddAdmin = (id: number, enabled: boolean) =>
   api.post(`/api/resellers/${id}/can-add-admin`, { enabled }).then((r) => r.data);
 export const unbindResellerTelegram = (id: number) =>
@@ -273,47 +276,11 @@ export const deleteAdminCascade = (id: number) =>
   api.post(`/api/tools/admin/${id}/delete`).then((r) => r.data as AdminDeleteScope & { queued: boolean; action_id: number });
 
 // ---- invoices ----
-export interface InvoiceListItem {
-  id: number;
-  number: string;
-  reseller_id: number;
-  reseller_name: string;
-  reseller_chat_id: number | null;
-  reseller_username: string | null;
-  panel_id: number;
-  panel_key: string;
-  period_label: string;
-  period_start: string;
-  period_end: string;
-  usage_gb: number;
-  users_count: number;
-  price_per_gb: number;
-  amount_toman: number;
-  base_amount_toman: number;
-  min_sale_toman: number;
-  floor_applied: boolean;
-  status: string;
-  sent_at: string | null;
-  issued_at?: string | null;
-  collection_started_at?: string | null;
-  due_on?: string | null;
-  enforcement_on?: string | null;
-  display_status?: string;
-  telegram_delivery_status?: string | null;
-  delivery_attempted_at?: string | null;
-  legacy_recovered_at?: string | null;
-  reseller_access_state?: string | null;
-  registration_deadline_at?: string | null;
-  registration_blocked?: boolean;
-  paid_at: string | null;
-  deferred_until: string | null;
-  defer_note: string | null;
-  created_at: string | null;
-}
+export type InvoiceListItem = InvoiceOut;
 
 export const listInvoices = (params: any = {}) =>
-  api.get("/api/invoices", { params }).then((r) => r.data as InvoiceListItem[]);
-export const getInvoice = (id: number) => api.get(`/api/invoices/${id}`).then((r) => r.data);
+  api.get<InvoiceListItem[]>("/api/invoices", { params }).then((r) => r.data);
+export const getInvoice = (id: number) => api.get<InvoiceDetail>(`/api/invoices/${id}`).then((r) => r.data);
 export const generateInvoices = (b: any) =>
   api.post("/api/invoices/generate", b, { timeout: LONG_OP_MS }).then((r) => r.data);
 export const discardDrafts = (period?: string) =>
@@ -329,7 +296,16 @@ export const sendInvoice = (id: number) =>
 export const sendPeriod = (period: string) =>
   api.post("/api/invoices/send-period", null, { params: { period }, timeout: LONG_OP_MS }).then((r) => r.data);
 export const markInvoicePaid = (id: number) => api.post(`/api/invoices/${id}/mark-paid`).then((r) => r.data);
-export const unmarkInvoicePaid = (id: number) => api.post(`/api/invoices/${id}/unmark-paid`).then((r) => r.data);
+export interface ReversalOption {
+  payment_id: number; method: string; revision: string;
+  effects: { invoice_id: number; number: string; period: string; amount_toman: number; reopens: boolean }[];
+}
+export const reversalPreview = (id: number) =>
+  api.get<ReversalOption[]>(`/api/invoices/${id}/unmark-preview`).then(r => r.data);
+export const unmarkInvoicePaid = (id: number, decision?: ReversalOption) =>
+  api.post(`/api/invoices/${id}/unmark-paid`, decision && {
+    payment_id: decision.payment_id, revision: decision.revision,
+  }).then(r => r.data);
 export const editInvoice = (id: number, body: any) => api.patch(`/api/invoices/${id}`, body).then((r) => r.data);
 export const recomputeInvoice = (id: number) =>
   api.post(`/api/invoices/${id}/recompute`, null, { timeout: 120000 }).then((r) => r.data);
@@ -356,15 +332,15 @@ async function pagedGet<T>(url: string, params: any, signal?: AbortSignal): Prom
 export const listInvoicesPaged = (params: any = {}, signal?: AbortSignal) =>
   pagedGet<InvoiceListItem>("/api/invoices", params, signal);
 export const listPaymentsPaged = (params: any = {}, signal?: AbortSignal) =>
-  pagedGet<any>("/api/payments", params, signal);
+  pagedGet<PaymentOut>("/api/payments", params, signal);
 export const getFinancialHistoryPaged = (params: any = {}, signal?: AbortSignal) =>
-  pagedGet<any>("/api/reports/financial-history", params, signal);
+  pagedGet<FinancialRecordOut>("/api/reports/financial-history", params, signal);
 
 // ---- payments ----
 export const listPayments = (params: any = {}) =>
   api.get("/api/payments", { params }).then((r) => r.data);
-export const confirmPayment = (id: number) =>
-  api.post(`/api/payments/${id}/confirm`).then((r) => r.data);
+export const confirmPayment = (id: number, reviewedTotal?: number) =>
+  api.post(`/api/payments/${id}/confirm`, null, { params: { reviewed_total: reviewedTotal } }).then((r) => r.data);
 export const rejectPayment = (id: number) => api.post(`/api/payments/${id}/reject`).then((r) => r.data);
 export const deletePayment = (id: number) => api.delete(`/api/payments/${id}`).then((r) => r.data);
 // Manual-confirm aid: the actual on-chain deposit (TON or USDT/BEP-20) vs the invoice amount.
@@ -592,8 +568,10 @@ export const broadcastMessage = (body: BroadcastBody) =>
   api.post("/api/ops/broadcast", body).then((r) => r.data);
 export const broadcastPreview = (body: BroadcastBody) =>
   api.post("/api/ops/broadcast/preview", body).then((r) => r.data);
-export const broadcastStatus = () =>
-  api.get("/api/ops/broadcast/status").then((r) => r.data);
+export const broadcastJobs = () =>
+  api.get<{ job_id: string; started_at: string; running: boolean }[]>("/api/ops/broadcast/jobs").then(r => r.data);
+export const broadcastStatus = (jobId?: string) =>
+  api.get(jobId ? `/api/ops/broadcast/status/${jobId}` : "/api/ops/broadcast/status").then((r) => r.data);
 export const panelMigrationPreview = (body: { panel_id: number; previous_host?: string }) =>
   api.post("/api/ops/broadcast/panel-migration/preview", body).then((r) => r.data);
 export const panelMigration = (body: { panel_id: number; previous_host?: string }) =>
@@ -676,9 +654,10 @@ export async function downloadBackup() {
 export const sendBackupToTelegram = () =>
   api.post("/api/ops/backup/send", null, { timeout: LONG_OP_MS }).then((r) => r.data);
 export const wipeData = () => api.post("/api/ops/wipe-data", { confirm: "DELETE" }).then((r) => r.data);
-export const restoreBackup = (file: File, passphrase?: string) => {
+export const restoreBackup = (files: File[], passphrase?: string) => {
   const fd = new FormData();
-  fd.append("file", file);
+  if (files.length === 1) fd.append("file", files[0]);
+  else files.forEach(file => fd.append("files", file));
   if (passphrase) fd.append("passphrase", passphrase);
   return api
     .post("/api/ops/backup/restore", fd, { headers: { "Content-Type": "multipart/form-data" }, timeout: LONG_OP_MS })

@@ -45,11 +45,11 @@ So the fleet stamps its own liveness, mirroring the scheduler pattern:
   sends one **recovery** notice. State in `/var/lib/hiddify-healthwatch/`.
 - Log: `/var/log/hiddify-healthwatch.log` (one line per run incl. response ms;
   self-rotates at 1 MiB).
-- Channel: Telegram Bot API using `TELEGRAM_BOT_TOKEN` from the app `.env` and the
-  `owner_chat_id` settings row (read via `docker compose exec db psql` at alert time).
-  If either is missing the probe still runs and logs `notify-skipped` — connect the
-  channel by ensuring `TELEGRAM_BOT_TOKEN=` is present in `/opt/hiddify-invoice-system/.env`
-  and the owner has `/start`-ed the bot once (which pins `owner_chat_id`).
+- The host saves the owner's chat ID in its protected state directory during healthy probes.
+  To provision a destination before the first probe or use a dedicated bot, set
+  `HEALTHWATCH_CHAT_ID` and `HEALTHWATCH_BOT_TOKEN` in root-owned `/etc/hiddify-healthwatch.env`
+  with mode `0600`. The app token in `.env` remains the default. Delivery is confirmed
+  by Telegram before the six-hour cooldown starts. The next probe retries a failed alert.
 
 ## Runbook — alert received
 

@@ -13,7 +13,7 @@ import WarningAmberIcon from "@mui/icons-material/esm/WarningAmber";
 import NotificationsActiveIcon from "@mui/icons-material/esm/NotificationsActive";
 import DeleteForeverIcon from "@mui/icons-material/esm/DeleteForever";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { broadcastMessage, broadcastPreview, broadcastStatus, broadcastOptions, panelMigration, panelMigrationPreview, runChannelGuard, listPanels, highVolumeUsers, highVolumeWarn, highVolumeDelete } from "../api/client";
+import { broadcastMessage, broadcastPreview, broadcastStatus, broadcastJobs, broadcastOptions, panelMigration, panelMigrationPreview, runChannelGuard, listPanels, highVolumeUsers, highVolumeWarn, highVolumeDelete } from "../api/client";
 import type { BroadcastFilters, HighVolumeDeleteResult, HighVolumeDeleteRow } from "../api/client";
 import { useToast, errMsg } from "../components/Toast";
 import { DataState } from "../components/DataState";
@@ -88,14 +88,17 @@ export default function Broadcast() {
   const [threshold, setThreshold] = useState<string>("");
   const [report, setReport] = useState<any>(null);   // last preview result (recipient list)
   const [showList, setShowList] = useState(true);
-  const [polling, setPolling] = useState(false);     // poll live progress after a send starts
+  const [jobId, setJobId] = useState(() => sessionStorage.getItem("owner-broadcast-job") || "");
+  const [polling, setPolling] = useState(true);
+  const selectJob = (id: string) => { setJobId(id); sessionStorage.setItem("owner-broadcast-job", id); setPolling(true); };
   const { data: panels = [] } = useQuery({ queryKey: ["panels"], queryFn: listPanels });
 
+  const runs = useQuery({ queryKey: ["broadcast-jobs"], queryFn: broadcastJobs,
+    refetchInterval: polling ? 5000 : false });
   // Live progress of the background send (in-memory snapshot; no DB). Poll while a run is active.
   const { data: status } = useQuery({
-    queryKey: ["broadcast-status"],
-    queryFn: broadcastStatus,
-    enabled: polling,
+    queryKey: ["broadcast-status", jobId],
+    queryFn: () => broadcastStatus(jobId),
     refetchInterval: polling ? 2000 : false,
   });
   // Stop polling once the run reports finished.
@@ -128,10 +131,10 @@ export default function Broadcast() {
       show(
         `ارسال در پس‌زمینه شروع شد — به ${fmtNum(r.total)} نماینده`
         + (r.unregistered ? ` (${fmtNum(r.unregistered)} بدون ربات، پیام دریافت نمی‌کنند)` : "")
-        + "؛ خلاصهٔ نتیجه به تلگرامِ شما می‌رسد.",
+        + "؛ وضعیت تحویل در همین صفحه نمایش داده می‌شود.",
         "success");
       setText(""); setReport(null); setConfirmSend(false);
-      if (r.total > 0) setPolling(true);   // show live progress while the send runs
+      if (r.job_id) { selectJob(r.job_id); void runs.refetch(); }
     },
     onError: (e) => { show(errMsg(e), "error"); setConfirmSend(false); setReport(null); },
   });
@@ -167,12 +170,12 @@ export default function Broadcast() {
   });
   const hvWarnAll = useMutation({
     mutationFn: () => highVolumeWarn(hvParams()),
-    onSuccess: (r: any) => show(`هشدارها در پس‌زمینه ارسال شد — به ${fmtNum(r.total)} نماینده${r.unregistered ? ` (${fmtNum(r.unregistered)} بدون ربات)` : ""}؛ خلاصه به تلگرامِ شما می‌رسد.`, "success"),
+    onSuccess: (r: any) => show(`هشدارها در پس‌زمینه ارسال شد — به ${fmtNum(r.total)} نماینده${r.unregistered ? ` (${fmtNum(r.unregistered)} بدون ربات)` : ""}؛ وضعیت تحویل در همین صفحه نمایش داده می‌شود.`, "success"),
     onError: (e) => show(errMsg(e), "error"),
   });
   const hvWarnOne = useMutation({
     mutationFn: (rootId: number) => highVolumeWarn({ ...hvParams(), root_reseller_ids: [rootId] }),
-    onSuccess: () => show("هشدار به این نماینده ارسال شد؛ خلاصه به تلگرامِ شما می‌رسد.", "success"),
+    onSuccess: () => show("هشدار به این نماینده ارسال شد؛ وضعیت تحویل در همین صفحه نمایش داده می‌شود.", "success"),
     onError: (e) => show(errMsg(e), "error"),
   });
   const hvRows = hvData?.rows || [];
@@ -225,8 +228,8 @@ export default function Broadcast() {
   const migSend = useMutation({
     mutationFn: () => panelMigration({ panel_id: Number(migPanelId), previous_host: migPrevHost || undefined }),
     onSuccess: (r: any) => {
-      show(`اعلامِ آدرسِ جدید در پس‌زمینه شروع شد — به ${fmtNum(r.total)} نماینده؛ خلاصه به تلگرامِ شما می‌رسد.`, "success");
-      if (r.total > 0) setPolling(true);
+      show(`اعلامِ آدرسِ جدید در پس‌زمینه شروع شد — به ${fmtNum(r.total)} نماینده؛ وضعیت تحویل در همین صفحه نمایش داده می‌شود.`, "success");
+      if (r.job_id) { selectJob(r.job_id); void runs.refetch(); }
     },
     onError: (e) => show(errMsg(e), "error"),
   });
@@ -306,11 +309,19 @@ export default function Broadcast() {
             </Alert>
           )}
 
+          {!!runs.data?.length && <TextField select size="small" label="پیگیری ارسال" value={jobId}
+              onChange={event => selectJob(event.target.value)} sx={{ mb: 2 }} fullWidth>
+            <MenuItem value="">آخرین ارسال</MenuItem>
+            {runs.data.map(run => <MenuItem key={run.job_id} value={run.job_id}>
+              {new Date(run.started_at).toLocaleString("fa-IR", { timeZone: "Asia/Tehran" })}
+              {" · "}{run.job_id.slice(0, 8)}
+            </MenuItem>)}
+          </TextField>}
           {status && (status.running || status.finished_at) && (
             <Alert severity={status.running ? "info" : "success"} sx={{ mb: 2 }}>
               {status.running
-                ? <>در حال ارسال… <b>{fmtNum(status.sent + status.blocked + status.failed)}</b> از {fmtNum(status.total)} (✅ {fmtNum(status.sent)} • 🚫 {fmtNum(status.blocked)} مسدود • ❌ {fmtNum(status.failed)} ناموفق)</>
-                : <>آخرین ارسال تمام شد — ✅ <b>{fmtNum(status.sent)}</b> موفق، 🚫 {fmtNum(status.blocked)} مسدود، ❌ {fmtNum(status.failed)} ناموفق{status.unregistered ? ` • 📵 ${fmtNum(status.unregistered)} بدون ربات` : ""} (از {fmtNum(status.total)} گیرنده){status.duration_s != null ? ` • ${fmtNum(Math.round(status.duration_s))} ثانیه` : ""}. خلاصه به تلگرامِ شما هم ارسال شد.</>}
+                ? <>در حال ارسال… <b>{fmtNum(status.sent + status.blocked + status.failed + (status.unknown || 0))}</b> از {fmtNum(status.total)} (✅ {fmtNum(status.sent)} • 🚫 {fmtNum(status.blocked)} مسدود • ❌ {fmtNum(status.failed)} ناموفق)</>
+                : <>آخرین ارسال تمام شد — ✅ <b>{fmtNum(status.sent)}</b> موفق، 🚫 {fmtNum(status.blocked)} مسدود، ❌ {fmtNum(status.failed)} ناموفق{status.unknown ? ` • ${fmtNum(status.unknown)} با نتیجهٔ نامعلوم` : ""}{status.unregistered ? ` • 📵 ${fmtNum(status.unregistered)} بدون ربات` : ""} (از {fmtNum(status.total)} گیرنده){status.duration_s != null ? ` • ${fmtNum(Math.round(status.duration_s))} ثانیه` : ""}.</>}
             </Alert>
           )}
 

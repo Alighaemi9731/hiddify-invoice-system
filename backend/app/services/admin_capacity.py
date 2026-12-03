@@ -4,12 +4,14 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from types import SimpleNamespace
+from uuid import uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import EndUserSnapshot, Panel, Reseller
+from app.models import CapacityChange, EndUserSnapshot, Panel, Reseller
 from app.services.invoice_engine import build_children_map
+from app.services.job_lock import session_lock
 from app.services.panel_client.admin_api import AdminApiClient
 from app.services.presence import snapshot_present_filter
 
@@ -114,32 +116,51 @@ async def _authorized_key(session: AsyncSession, panel: Panel | None, reseller: 
 
 
 async def bump_limits(
-    session: AsyncSession, reseller: Reseller, amount: int
+    session: AsyncSession, reseller: Reseller, amount: int, *, request_key: str | None = None,
 ) -> tuple[int, int]:
-    """Add `amount` to the admin's max_users AND max_active_users on the panel, then
-    persist the new values locally. Reads the CURRENT limits from the API first (the
-    backup sync may lag), so repeated clicks compound correctly. Returns the new
-    (max_users, max_active_users). Raises on API failure."""
-    if amount <= 0:
-        raise ValueError("amount must be a positive number")  # «bump» only ever increases capacity
-    panel = await session.get(Panel, reseller.panel_id)
-    client = AdminApiClient()
-    # Authenticate as the admin's parent (Hiddify permits editing an admin_user when the
-    # acting key is its parent), falling back to the panel/owner key inside the client.
-    parent = await _authorized_key(session, panel, reseller)
-    cur_mu, cur_mau = await client.get_admin_limits(panel, reseller.admin_uuid, api_key=parent)
-    if cur_mu is None:
-        cur_mu = reseller.panel_max_users or 0
-    if cur_mau is None:
-        cur_mau = reseller.panel_max_active_users or 0
-    new_mu = max(0, int(cur_mu) + amount)
-    new_mau = max(0, int(cur_mau) + amount)
-    await client.set_admin_limits(panel, reseller.admin_uuid, new_mu, new_mau, api_key=parent)
-    reseller.panel_max_users = new_mu
-    reseller.panel_max_active_users = new_mau
-    await session.commit()
-    log.info("Bumped %s limits by %d → mu=%d mau=%d", reseller.name, amount, new_mu, new_mau)
-    return new_mu, new_mau
+    if not 0 < amount <= 5000 or (request_key is not None and not 0 < len(request_key) <= 128):
+        raise ValueError("درخواست افزایش ظرفیت معتبر نیست.")
+    key = request_key or uuid4().hex
+    async with session_lock(session, 3_720_000_000 + reseller.id, wait=True):
+        change = await session.get(CapacityChange, (reseller.id, key), populate_existing=True)
+        if change and change.amount != amount:
+            raise ValueError("شناسهٔ درخواست برای مقدار دیگری استفاده شده است.")
+        if change and change.state == "done":
+            return change.start_users + amount, change.start_active + amount
+        if change is None:
+            pending = await session.scalar(select(CapacityChange).where(
+                CapacityChange.reseller_id == reseller.id, CapacityChange.state == "pending"))
+            if pending is not None:
+                if pending.amount != amount or request_key is not None:
+                    raise ValueError("ابتدا افزایش ظرفیت قبلی را با همان مبلغ دوباره بررسی کنید.")
+                change = pending
+
+        panel = await session.get(Panel, reseller.panel_id)
+        if panel is None:
+            raise ValueError("پنل پیدا نشد.")
+        client = AdminApiClient()
+        parent = await _authorized_key(session, panel, reseller)
+        await session.commit()
+        live = await client.get_admin_limits(panel, reseller.admin_uuid, api_key=parent)
+        if any(value is None for value in live):
+            raise ValueError("سقف زندهٔ پنل ناقص است. دوباره تلاش کنید.")
+        current_users, current_active = live
+        assert current_users is not None and current_active is not None
+        if change is None:
+            change = CapacityChange(reseller_id=reseller.id, key=key, amount=amount,
+                                    start_users=current_users, start_active=current_active, state="pending")
+            session.add(change)
+            await session.commit()
+        target = (change.start_users + amount, change.start_active + amount)
+        previous = (change.start_users, change.start_active)
+        if live == previous:
+            await client.set_admin_limits(panel, reseller.admin_uuid, *target, api_key=parent)
+        elif live != target:
+            raise ValueError("سقف پنل پس از شروع درخواست تغییر کرده است. افزایش قبلی نیاز به بررسی دارد.")
+        reseller.panel_max_users, reseller.panel_max_active_users = target
+        change.state = "done"
+        await session.commit()
+        return target
 
 
 async def set_can_add_admin(

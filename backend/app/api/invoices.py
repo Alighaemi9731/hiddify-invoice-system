@@ -5,7 +5,8 @@ import datetime as dt
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -26,15 +27,26 @@ from app.models.enums import DeliveryKind, EnforcementState, InvoiceStatus
 from app.schemas.invoice import (
     BulkDefer,
     BulkDeferResult,
+    DeliveryPeriodResult,
+    DraftDiscardResult,
+    FinancialReviewDecision,
+    FinancialReviewPage,
     GenerateRequest,
     GenerateResult,
     InvoiceDefer,
+    InvoiceDeliveryResult,
     InvoiceDetail,
     InvoiceEdit,
     InvoiceLineOut,
     InvoiceOut,
+    InvoiceRecomputeResult,
+    IssueInvoiceResult,
+    IssuePeriodResult,
+    ReversalDecision,
+    ReversalOption,
 )
 from app.services import (
+    csv_export,
     delivery,
     financial_archive,
     invoice_presentation,
@@ -102,6 +114,7 @@ def _to_out(
         base_amount_toman=float(inv.base_amount_toman or 0),
         min_sale_toman=int(inv.min_sale_toman or 0), floor_applied=bool(inv.floor_applied),
         status=inv.status.value,
+        **invoice_presentation.delivery_fields(inv),
         display_status=display_status or ("draft" if not inv.sent_at and inv.status in invoice_state.OWED else inv.status.value),
         sent_at=inv.sent_at, paid_at=inv.paid_at,
         issued_at=inv.issued_at, collection_started_at=inv.collection_started_at,
@@ -138,7 +151,7 @@ async def generate(body: GenerateRequest, session: AsyncSession = Depends(get_se
     return GenerateResult(**summary.__dict__)
 
 
-@router.post("/discard-drafts")
+@router.post("/discard-drafts", response_model=DraftDiscardResult, response_model_exclude_unset=True)
 async def discard_drafts(
     period: str | None = None,
     panel_id: int | None = None,
@@ -165,7 +178,45 @@ async def discard_drafts(
     return {"discarded": len(ids), "period": period}
 
 
-@router.get("/recovery-report")
+@router.get("/financial-review", response_model=FinancialReviewPage)
+async def financial_review_page(
+    after: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100),
+    session: AsyncSession = Depends(get_session),
+) -> FinancialReviewPage:
+    from app.services import financial_review
+
+    return FinancialReviewPage(**await financial_review.review_page(session, after, limit))
+
+
+@router.post("/{invoice_id}/financial-review", status_code=204)
+async def approve_financial_review(
+    invoice_id: int, decision: FinancialReviewDecision,
+    actor: str = Depends(get_current_subject), session: AsyncSession = Depends(get_session),
+) -> Response:
+    from app.services import financial_review
+
+    try:
+        await financial_review.apply(session, invoice_id, decision.revision, decision.reason, actor)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return Response(status_code=204)
+
+
+class BillingRecoveryReview(BaseModel):
+    id: int
+    reseller_name: str
+    period: str
+    reason: str
+
+
+class BillingRecoveryReport(BaseModel):
+    started_at: str | None = None
+    completed_at: str | None = None
+    recovered_ids: list[int] | None = None
+    review: list[BillingRecoveryReview] | None = None
+
+
+@router.get("/recovery-report", response_model=BillingRecoveryReport, response_model_exclude_unset=True)
 async def recovery_report(session: AsyncSession = Depends(get_session)) -> dict:
     from app.services import billing_recovery, settings_service
     report = await settings_service.get(session, billing_recovery.REPORT_KEY, {})
@@ -181,7 +232,7 @@ async def recovery_report(session: AsyncSession = Depends(get_session)) -> dict:
     return {**report, "review": [entry for entry in report.get("review", []) if entry["id"] in remaining]}
 
 
-@router.post("/issue-period")
+@router.post("/issue-period", response_model=IssuePeriodResult, response_model_exclude_unset=True)
 async def issue_period(period: str, session: AsyncSession = Depends(get_session)) -> dict:
     try:
         label = parse_period(period).label
@@ -190,13 +241,16 @@ async def issue_period(period: str, session: AsyncSession = Depends(get_session)
     return await issuance.issue_period(session, label)
 
 
-@router.post("/{invoice_id}/issue")
+@router.post("/{invoice_id}/issue", response_model=IssueInvoiceResult, response_model_exclude_unset=True)
 async def issue_one(invoice_id: int, session: AsyncSession = Depends(get_session)) -> dict:
     issued = await issuance.issue_invoice(session, invoice_id)
     return {"id": invoice_id, "issued": issued}
 
 
-@router.get("", response_model=list[InvoiceOut])
+@router.get("", response_model=list[InvoiceOut], responses={200: {"headers": {
+    "X-Total-Count": {"schema": {"type": "integer"}},
+    "X-Total-Amount-Toman": {"schema": {"type": "integer"}},
+}}})
 async def list_invoices(
     response: Response,
     period: str | None = None,
@@ -204,6 +258,8 @@ async def list_invoices(
     reseller_id: int | None = None,
     status: InvoiceStatus | None = None,
     delivery_status: str | None = None,
+    financial_status: str | None = None,
+    message_delivery: str | None = None,
     display_status: str | None = Query(None, pattern="^(draft|sent|paid|overdue|enforced|canceled|financial_blocked|registration_blocked)$"),
     q: str | None = Query(None, description="search: invoice number or reseller name"),
     sort: str = Query("date"),
@@ -227,6 +283,10 @@ async def list_invoices(
     display = invoice_presentation.status_expression()
     if isinstance(display_status, str):
         filters.append(display == display_status)
+    if financial_status:
+        filters.append(invoice_presentation.financial_expression() == financial_status)
+    if message_delivery:
+        filters.append(invoice_presentation.delivery_expression() == message_delivery)
     if isinstance(delivery_status, str) and delivery_status:
         filters.append(Invoice.telegram_delivery_status == delivery_status)
     if isinstance(q, str) and q.strip():
@@ -238,18 +298,19 @@ async def list_invoices(
                 ors.append(Invoice.id == decoded)
         filters.append(or_(*ors))
 
-    total, total_amount = (
-        await session.execute(
-            select(func.count(), func.coalesce(func.sum(Invoice.amount_toman), 0))
-            .select_from(Invoice)
-            .join(Reseller, Invoice.reseller_id == Reseller.id)
-            .join(Panel, Invoice.panel_id == Panel.id)
-            .where(*filters)
-        )
-    ).one()
-    response.headers["X-Total-Count"] = str(total)
-    # Whole-filtered-set money sum for the list header (the page alone can't compute it).
-    response.headers["X-Total-Amount-Toman"] = str(int(total_amount))
+    if "X-Total-Count" not in response.headers:
+        total, total_amount = (
+            await session.execute(
+                select(func.count(), func.coalesce(func.sum(Invoice.amount_toman), 0))
+                .select_from(Invoice)
+                .join(Reseller, Invoice.reseller_id == Reseller.id)
+                .join(Panel, Invoice.panel_id == Panel.id)
+                .where(*filters)
+            )
+        ).one()
+        response.headers["X-Total-Count"] = str(total)
+        # Whole-filtered-set money sum for the list header (the page alone can't compute it).
+        response.headers["X-Total-Amount-Toman"] = str(int(total_amount))
 
     query = (
         select(Invoice, Reseller, Panel.key, BotUser.username, display)
@@ -258,7 +319,9 @@ async def list_invoices(
         .outerjoin(BotUser, BotUser.telegram_id == Reseller.bot_chat_id)
         .where(*filters)
     )
-    col = display if sort == "status" else _SORT_COLUMNS.get(sort, Invoice.period_start)
+    col = {
+        "status": display, "financial_status": invoice_presentation.financial_expression(),
+    }.get(sort, _SORT_COLUMNS.get(sort, Invoice.period_start))
     # Deterministic tiebreaker: equal sort values must not shuffle rows across pages.
     query = (
         query.order_by(
@@ -272,6 +335,26 @@ async def list_invoices(
     clock = await issuance.schedule_days(session)
     return [_to_out(inv, r.name, key, r.bot_chat_id, username, clock=clock, reseller=r, display_status=display_status)
             for inv, r, key, username, display_status in rows]
+
+
+@router.get("/export.csv", response_class=StreamingResponse, responses=csv_export.CSV_RESPONSE)
+async def export_invoices(
+    period: str | None = None, panel_id: int | None = None, reseller_id: int | None = None,
+    status: InvoiceStatus | None = None, delivery_status: str | None = None,
+    display_status: str | None = None, financial_status: str | None = None, message_delivery: str | None = None,
+    q: str | None = None, sort: str = "date", order: str = "desc", session: AsyncSession = Depends(get_session),
+) -> StreamingResponse:
+    async def page(reader, response, offset):
+        return await list_invoices(response, period=period, panel_id=panel_id, reseller_id=reseller_id,
+            status=status, delivery_status=delivery_status, display_status=display_status,
+            financial_status=financial_status, message_delivery=message_delivery, q=q, sort=sort, order=order,
+            limit=csv_export.PAGE_SIZE, offset=offset, session=reader)
+
+    return csv_export.stream(session, "invoices.csv",
+        ["شماره", "نماینده", "پنل", "دوره", "مصرف", "مبلغ (تومان)", "وضعیت مالی", "تحویل پیام", "آخرین تحویل", "پرداخت"],
+        page, lambda r: [r.number, r.reseller_name, r.panel_key, r.period_label, r.usage_gb, r.amount_toman,
+                          invoice_presentation.financial_label(r.financial_status), invoice_presentation.delivery_label(r.message_delivery),
+                          r.last_delivered_at, r.paid_at])
 
 
 @router.get("/{invoice_id}", response_model=InvoiceDetail)
@@ -309,7 +392,7 @@ async def get_invoice(invoice_id: int, session: AsyncSession = Depends(get_sessi
     )
 
 
-@router.get("/{invoice_id}/pdf")
+@router.get("/{invoice_id}/pdf", response_class=FileResponse, responses={200: {"content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}}})
 async def invoice_pdf(invoice_id: int, session: AsyncSession = Depends(get_session)) -> FileResponse:
     inv = await session.get(Invoice, invoice_id)
     if not inv:
@@ -327,21 +410,23 @@ async def mark_paid(invoice_id: int, session: AsyncSession = Depends(get_session
     inv.status = InvoiceStatus.paid
     inv.paid_at = dt.datetime.now(dt.timezone.utc)
     reseller, panel = await _invoice_context(session, inv)
-    await financial_archive.record(session, inv, panel=panel, reseller=reseller)
+    await financial_archive.record(session, inv, panel=panel, reseller=reseller, strict=True)
     # The manual settlement is recorded as a real (confirmed) Payment row so the payments list
     # shows it AND a later reject of an unrelated pending payment covering this invoice can't
-    # un-pay it (`_settled_by_other_confirmed` needs a confirmed row to see).
+    # un-pay it.
     from app.services.payments import (
-        _maybe_restore,
         _payment_received_text,
+        process_settlement_restores,
         record_manual_payment,
+        request_settlement_restores,
     )
     await record_manual_payment(session, inv)
     # Manually marking an invoice paid must restore a suspended reseller, exactly like
     # confirming a payment does — but ONLY when no other debt remains (see _maybe_restore),
     # otherwise recording one cash payment would un-suspend a reseller who still owes.
-    await _maybe_restore(session, reseller, exclude_invoice_id=inv.id)
+    await request_settlement_restores(session, [inv])
     await session.commit()
+    await process_settlement_restores(session, [inv.reseller_id])
     # Tell the reseller their invoice was confirmed paid — same acknowledgement as confirming a
     # submitted payment, so a manually-recorded «ثبت پرداخت» isn't silent. Sent after commit
     # (a delivery failure must not roll back the paid status); no-op if they aren't on the bot.
@@ -354,34 +439,52 @@ async def mark_paid(invoice_id: int, session: AsyncSession = Depends(get_session
     return _to_out(inv, reseller.name, panel.key, clock=await issuance.schedule_days(session), reseller=reseller)
 
 
+@router.get("/{invoice_id}/unmark-preview", response_model=list[ReversalOption])
+async def unmark_preview(invoice_id: int, session: AsyncSession = Depends(get_session)) -> list[ReversalOption]:
+    from app.services import settlement_review
+
+    if not await session.get(Invoice, invoice_id):
+        raise HTTPException(404, "Invoice not found")
+    return [await settlement_review.reversal_option(session, p)
+            for p in await settlement_review.covering_payments(session, invoice_id)]
+
+
 @router.post("/{invoice_id}/unmark-paid", response_model=InvoiceOut)
-async def unmark_paid(invoice_id: int, session: AsyncSession = Depends(get_session)) -> InvoiceOut:
-    """Undo an accidental 'paid' — revert to its delivered/draft state."""
+async def unmark_paid(
+    invoice_id: int, session: AsyncSession = Depends(get_session), body: ReversalDecision | None = None,
+) -> InvoiceOut:
+    from app.models import Payment, PaymentMethod, PaymentStatus
+    from app.services import payments, settlement_review
+
     inv = await session.get(Invoice, invoice_id)
-    if not inv:
+    if inv is None:
         raise HTTPException(404, "Invoice not found")
-    invoice_state.ensure_can_unmark_paid(inv.status)  # pre-check on the unlocked read
-    # LOCK ORDER (deadlock-safe): unmark is the only invoice route that also mutates Payment rows,
-    # so — like the payment paths (confirm/reject) — it must lock Payment BEFORE Invoice. Retire the
-    # covering confirmed `manual` rows (now FOR UPDATE) first, THEN lock + re-validate the invoice.
-    # Locking the invoice first and retiring after would be Invoice→Payment, the reverse order, and
-    # could deadlock a concurrent reject_payment (Payment→Invoice).
-    from app.services.payments import retire_manual_payments
-    await retire_manual_payments(session, inv)
-    inv = await session.get(Invoice, invoice_id, with_for_update=True, populate_existing=True)
-    if not inv:
-        raise HTTPException(404, "Invoice not found")
-    invoice_state.ensure_can_unmark_paid(inv.status)  # re-validate under the row lock
-    inv.status = InvoiceStatus.sent if inv.issued_at or inv.sent_at else InvoiceStatus.draft
-    inv.paid_at = None
-    # An un-paid invoice gets a fresh dunning window (reminders restart) instead of jumping
-    # straight back to overdue/enforcement on the next run; the txid is cleared from the ledger.
-    if inv.status == InvoiceStatus.sent:
-        from app.services import dunning
-        await dunning.reset_cycle(session, inv, restamp_sent_at=True)
+    invoice_state.ensure_can_unmark_paid(inv.status)
+    if body is None:
+        choices = await settlement_review.covering_payments(session, invoice_id)
+        if len(choices) != 1 or choices[0].method != PaymentMethod.manual or payments._settled_ids(choices[0]) != [invoice_id]:
+            raise HTTPException(409, "برای برگشت پرداخت، رسید و فاکتورهای تحت پوشش آن را بررسی کنید.")
+        payment_id = choices[0].id
+    else:
+        payment_id = body.payment_id
+    payment = await session.get(Payment, payment_id, with_for_update=True, populate_existing=True)
+    if payment is None or payment.status != PaymentStatus.confirmed or invoice_id not in payments._settled_ids(payment):
+        raise HTTPException(409, "تسویه تغییر کرده است. پیش‌نمایش را دوباره بگیرید.")
+    option = await settlement_review.reversal_option(session, payment, lock=True)
+    invoice_state.ensure_can_unmark_paid(inv.status)
+    if body and option.revision != body.revision:
+        raise HTTPException(409, "اثر برگشت تغییر کرده است. پیش‌نمایش را دوباره بگیرید.")
+    if body is None and (payment.method != PaymentMethod.manual or payments._settled_ids(payment) != [invoice_id]):
+        raise HTTPException(409, "پوشش پرداخت تغییر کرده است.")
+    if payment.method == PaymentMethod.manual:
+        await payments._revert_settled_invoices(session, payment)
+        payment.status = PaymentStatus.rejected
+        payment.verified_at = None
+        payment.note = ((payment.note or "") + " [unmarked from panel]").strip()
+        await session.commit()
+    else:
+        await payments.reject_payment(session, payment_id)
     reseller, panel = await _invoice_context(session, inv)
-    await financial_archive.record(session, inv, panel=panel, reseller=reseller)
-    await session.commit()
     return _to_out(inv, reseller.name, panel.key, clock=await issuance.schedule_days(session), reseller=reseller)
 
 
@@ -402,6 +505,7 @@ async def edit_invoice(
         inv.amount_toman = body.amount_toman
     else:
         inv.amount_toman = round(float(inv.usage_gb) * int(inv.price_per_gb))
+    inv.content_version += 1
     # Manual edit overrides the floor; keep base in sync for the PDF.
     inv.base_amount_toman = inv.amount_toman
     inv.floor_applied = False
@@ -409,7 +513,7 @@ async def edit_invoice(
     inv.usdt_rate = rate
     inv.amount_usdt = float(pricing.toman_to_usdt(inv.amount_toman, rate))
     reseller, panel = await _invoice_context(session, inv)
-    await financial_archive.record(session, inv, panel=panel, reseller=reseller)
+    await financial_archive.record(session, inv, panel=panel, reseller=reseller, strict=True)
     await session.commit()
     return _to_out(inv, reseller.name, panel.key, clock=await issuance.schedule_days(session), reseller=reseller)
 
@@ -421,6 +525,8 @@ async def _apply_defer(
     """Apply a payment-deadline change to ONE invoice (no commit) — the shared core of the
     single and bulk defer endpoints so they can't diverge. The caller has already validated
     the transition with `invoice_state.ensure_can_defer` and looked up reseller/panel."""
+    if inv.deferred_until != deferred_until:
+        inv.content_version += 1
     inv.deferred_until = deferred_until
     inv.defer_note = defer_note
 
@@ -455,7 +561,7 @@ async def _apply_defer(
                 except Exception:  # noqa: BLE001 — panel credentials may be absent
                     log.warning("defer: queue_restore failed for reseller %s", reseller.id, exc_info=True)
 
-    await financial_archive.record(session, inv, panel=panel, reseller=reseller)
+    await financial_archive.record(session, inv, panel=panel, reseller=reseller, strict=True)
 
 
 @router.post("/{invoice_id}/defer", response_model=InvoiceOut)
@@ -511,7 +617,7 @@ async def bulk_defer(
     return BulkDeferResult(done=done, skipped=skipped)
 
 
-@router.post("/{invoice_id}/recompute")
+@router.post("/{invoice_id}/recompute", response_model=InvoiceRecomputeResult, response_model_exclude_unset=True)
 async def recompute_invoice(
     invoice_id: int, sync: bool = True, session: AsyncSession = Depends(get_session)
 ) -> dict:
@@ -542,7 +648,7 @@ async def recompute_invoice(
     }
 
 
-@router.post("/{invoice_id}/send")
+@router.post("/{invoice_id}/send", response_model=InvoiceDeliveryResult, response_model_exclude_unset=True)
 async def send_invoice(invoice_id: int, session: AsyncSession = Depends(get_session)) -> dict:
     inv = await session.get(Invoice, invoice_id)
     if not inv:
@@ -551,7 +657,7 @@ async def send_invoice(invoice_id: int, session: AsyncSession = Depends(get_sess
     return {"invoice_id": invoice_id, "delivery_status": dl.status.value, "error": dl.error}
 
 
-@router.post("/send-period")
+@router.post("/send-period", response_model=DeliveryPeriodResult, response_model_exclude_unset=True)
 async def send_period(period: str, session: AsyncSession = Depends(get_session)) -> dict:
     return await delivery.send_period(session, parse_period(period).label)
 
@@ -570,7 +676,7 @@ async def cancel(invoice_id: int, session: AsyncSession = Depends(get_session)) 
     invoice_state.ensure_can_cancel(inv.status)
     inv.status = InvoiceStatus.canceled
     reseller, panel = await _invoice_context(session, inv)
-    await financial_archive.record(session, inv, panel=panel, reseller=reseller)
+    await financial_archive.record(session, inv, panel=panel, reseller=reseller, strict=True)
     if reseller.enforcement_state == EnforcementState.enforced and not await issuance.has_enforcement_debt(
         session, reseller.id, exclude_invoice_ids={inv.id},
     ):
@@ -609,16 +715,20 @@ async def revert_to_draft(
     from app.services import dunning
     await dunning.reset_cycle(session, inv)
     inv.status = InvoiceStatus.draft
+    inv.content_version += 1
     inv.sent_at = None
     inv.issued_at = None
     inv.collection_started_at = None
     inv.telegram_delivery_status = None
     inv.delivery_attempted_at = None
+    inv.delivered_version = None
+    inv.latest_delivery_at = None
+    inv.delivery_attempt_version = None
     inv.legacy_recovered_at = None
     inv.deferred_until = None
     inv.defer_note = None
     reseller, panel = await _invoice_context(session, inv)
     # Draft status → financial_archive removes the ledger row.
-    await financial_archive.record(session, inv, panel=panel, reseller=reseller)
+    await financial_archive.record(session, inv, panel=panel, reseller=reseller, strict=True)
     await session.commit()
     return _to_out(inv, reseller.name, panel.key, clock=await issuance.schedule_days(session), reseller=reseller)

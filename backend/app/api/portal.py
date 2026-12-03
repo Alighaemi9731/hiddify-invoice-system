@@ -10,8 +10,19 @@ import html as _html
 import logging
 import os
 import tempfile
+from decimal import Decimal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import delete as sa_delete
@@ -35,6 +46,17 @@ from app.core.portal_auth import (
 from app.core.security import require_secure_transport
 from app.models import Invoice, Panel, Payment, PortalLoginNonce, Reseller
 from app.models.enums import InvoiceStatus
+from app.schemas import portal as wire
+from app.schemas.portal import (
+    PortalInvoice,
+    PortalPayment,
+    PortalPaymentOptions,
+    PortalPaymentOptionsAll,
+    PortalPaymentSubmission,
+    PortalSalesHistory,
+    PortalSub,
+    PortalSummary,
+)
 from app.services import (
     admin_capacity,
     issuance,
@@ -68,7 +90,7 @@ async def _panel_keys(session: AsyncSession, panel_ids: set[int]) -> dict[int, P
 
 
 # ------------------------------ auth ------------------------------
-@router.post("/auth/exchange")
+@router.post("/auth/exchange", response_model=wire.PortalToken, response_model_exclude_unset=True)
 async def exchange(
     body: ExchangeBody,
     session: AsyncSession = Depends(get_session),
@@ -106,7 +128,7 @@ async def exchange(
     return {"access_token": create_portal_session_token(chat_id, epoch), "token_type": "bearer"}
 
 
-@router.post("/auth/refresh")
+@router.post("/auth/refresh", response_model=wire.PortalToken, response_model_exclude_unset=True)
 async def refresh(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -129,7 +151,7 @@ class TelegramLoginBody(BaseModel):
     auth: dict
 
 
-@router.get("/auth/entry")
+@router.get("/auth/entry", response_model=wire.PortalEntry, response_model_exclude_unset=True)
 async def auth_entry(
     uuid: str,
     session: AsyncSession = Depends(get_session),
@@ -147,7 +169,7 @@ async def auth_entry(
     }
 
 
-@router.post("/auth/telegram")
+@router.post("/auth/telegram", response_model=wire.PortalToken, response_model_exclude_unset=True)
 async def auth_telegram(
     body: TelegramLoginBody,
     session: AsyncSession = Depends(get_session),
@@ -225,7 +247,7 @@ class AuthorizeNextBody(BaseModel):
     next: str | None = None
 
 
-@router.post("/authorize-next")
+@router.post("/authorize-next", response_model=wire.PortalDestination, response_model_exclude_unset=True)
 async def authorize_next(
     body: AuthorizeNextBody,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -253,7 +275,7 @@ async def authorize_next(
     return {"target": validated}
 
 
-@router.get("/me")
+@router.get("/me", response_model=wire.PortalIdentity, response_model_exclude_unset=True)
 async def me(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -273,7 +295,7 @@ async def me(
 
 
 # ------------------------------ dashboard ------------------------------
-@router.get("/summary")
+@router.get("/summary", response_model=PortalSummary)
 async def summary(
     period: str | None = None,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -293,10 +315,8 @@ async def summary(
     per_reseller = []
     panels = await _panel_keys(session, {r.panel_id for r in ctx.resellers})
     for r in ctx.resellers:
-        bundle = await reseller_report.node_invoice(session, r, p)
-        amount = int(bundle.base_amount_toman) if bundle else 0
-        gb = float(bundle.total_gb) if bundle else 0.0
-        users = int(bundle.users_count) if bundle else 0
+        sale, base_by_day = await reseller_report.monthly_sales_detail(session, r, p)
+        amount, gb, users = sale["amount_toman"], sale["gb"], sale["new_services"]
         est_amount += amount
         est_gb += gb
         est_users += users
@@ -305,10 +325,8 @@ async def summary(
             "panel_key": panels[r.panel_id].key if r.panel_id in panels else "?",
             "amount_toman": amount, "gb": round(gb, 2), "users": users,
         })
-        if bundle:
-            for line in bundle.lines:
-                if line.start_date and p.contains(line.start_date):
-                    buckets[line.start_date.day - 1] += line.usage_gb * bundle.price_per_gb
+        for day, daily_amount in enumerate(base_by_day):
+            buckets[day] += daily_amount
 
     owed = (await session.execute(
         select(Invoice).where(Invoice.reseller_id.in_(ctx.ids), Invoice.status.in_(_OWED))
@@ -332,7 +350,7 @@ async def summary(
     }
 
 
-@router.get("/sales-by-month")
+@router.get("/sales-by-month", response_model=PortalSalesHistory)
 async def sales_by_month(
     months: int = 6,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -367,7 +385,7 @@ async def sales_by_month(
 
 
 # ------------------------------ invoices ------------------------------
-@router.get("/invoices")
+@router.get("/invoices", response_model=list[PortalInvoice])
 async def invoices(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -389,6 +407,7 @@ async def invoices(
             "panel_key": panels[i.panel_id].key if i.panel_id in panels else "?",
             "usage_gb": float(i.usage_gb), "amount_toman": float(i.amount_toman),
             "status": i.status.value, "display_status": display_status,
+            **invoice_presentation.delivery_fields(i),
             "issued_at": i.issued_at.isoformat() if i.issued_at else None,
             **issuance.dates(i, clock),
             # A deadline never makes an invoice unpayable — it only re-anchors dunning. The date
@@ -401,7 +420,7 @@ async def invoices(
     ]
 
 
-@router.get("/invoices/{invoice_id}/pdf")
+@router.get("/invoices/{invoice_id}/pdf", response_class=FileResponse, responses={200: {"content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}}})
 async def invoice_pdf(
     invoice_id: int,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -415,17 +434,24 @@ async def invoice_pdf(
 
 
 # ------------------------------ payments ------------------------------
-@router.get("/payments")
+@router.get("/payments", response_model=list[PortalPayment], responses={200: {"headers": {"X-Total-Count": {"schema": {"type": "integer"}}}}})
 async def list_payments(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
+    response: Response = None,  # type: ignore[assignment]
+    limit: int = 60,
+    offset: int = 0,
 ) -> list[dict]:
-    pmts = (await session.execute(
-        select(Payment)
-        .where(Payment.reseller_id.in_(ctx.ids))
-        .order_by(Payment.created_at.desc())
-        .limit(60)
-    )).scalars().all()
+    from sqlalchemy import func
+
+    limit = min(100, max(1, limit))
+    offset = max(0, offset)
+    owner = Payment.reseller_id.in_(ctx.ids)
+    if response is not None:
+        count = await session.scalar(select(func.count()).select_from(Payment).where(owner))
+        response.headers["X-Total-Count"] = str(count or 0)
+    pmts = (await session.scalars(select(Payment).where(owner)
+        .order_by(Payment.created_at.desc(), Payment.id.desc()).limit(limit).offset(offset))).all()
     # Batch-load every covered invoice (a payment may settle several) for the period label(s).
     all_ids: set[int] = set()
     for pmt in pmts:
@@ -457,7 +483,7 @@ async def list_payments(
     return out
 
 
-@router.get("/payments/{payment_id}/proof")
+@router.get("/payments/{payment_id}/proof", response_class=FileResponse, responses={200: {"content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}}}})
 async def payment_proof(
     payment_id: int,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -477,7 +503,7 @@ async def payment_proof(
 
 
 # ------------------------------ panels ------------------------------
-@router.get("/panels")
+@router.get("/panels", response_model=list[wire.PortalPanel])
 async def panels(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -502,7 +528,7 @@ async def panels(
 
 
 # ------------------------------ sub-resellers ------------------------------
-@router.get("/subs")
+@router.get("/subs", response_model=list[PortalSub])
 async def subs(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -511,22 +537,15 @@ async def subs(
     pmap = await _panel_keys(session, {r.panel_id for r in ctx.resellers})
     counts = await admin_capacity.user_counts(session, set(pmap))
     out = []
-    for root in ctx.resellers:
-        # Load the panel's reseller list ONCE per root and derive both the children and
-        # every sub's descendant subtree from it — node_report used to re-read the whole
-        # table per sub (N+1 across the portal's heaviest interactive view).
-        panel_resellers = list((await session.execute(
-            select(Reseller).where(Reseller.panel_id == root.panel_id)
-        )).scalars().all())
-        children = [
-            r for r in panel_resellers
-            if r.parent_admin_uuid == root.admin_uuid
-        ]
+    for panel_id in pmap:
+        panel_resellers = list((await session.scalars(select(Reseller).where(Reseller.panel_id == panel_id))).all())
+        parents = {r.admin_uuid: r for r in ctx.resellers if r.panel_id == panel_id}
+        children = [r for r in panel_resellers if r.parent_admin_uuid in parents]
+        reports = await reseller_report.child_reports(session, children, panel_resellers, months=6)
         for sub in children:
+            root = parents[sub.parent_admin_uuid or ""]
             total, active = counts.get((sub.panel_id, sub.admin_uuid), (0, 0))
-            rep = await reseller_report.node_report(
-                session, sub, months=6, _panel_resellers=panel_resellers
-            )
+            rep = reports[sub.id]
             this_month = next(
                 (m for m in rep["months"] if m["label"] == rep["current_period"]), None)
             out.append({
@@ -575,7 +594,7 @@ async def _notify_owner_new_payment(
 
 
 # ------------------------------ pay ------------------------------
-@router.get("/pay/options")
+@router.get("/pay/options", response_model=PortalPaymentOptions)
 async def pay_options(
     invoice_id: int,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -623,7 +642,7 @@ async def pay_options(
     }
 
 
-@router.get("/pay/options-all")
+@router.get("/pay/options-all", response_model=PortalPaymentOptionsAll)
 async def pay_options_all(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -680,6 +699,8 @@ async def pay_options_all(
 
 
 class PayTxidBody(BaseModel):
+    expected_toman: Decimal | None = None
+    pay_all: bool = False
     invoice_id: int | None = None          # legacy single-invoice alias
     invoice_ids: list[int] | None = None   # pay several invoices with one transfer
     txid: str
@@ -696,7 +717,7 @@ def _form_invoice_ids(invoice_id: int | None, invoice_ids: str | None) -> list[i
     return ids
 
 
-@router.post("/pay/txid")
+@router.post("/pay/txid", response_model=PortalPaymentSubmission, response_model_exclude_unset=True)
 async def pay_txid(
     body: PayTxidBody,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -714,7 +735,8 @@ async def pay_txid(
     chain = (body.chain or "bsc").strip().lower()
     ids = body.invoice_ids or ([body.invoice_id] if body.invoice_id else [])
     result = await payments.submit_reseller_payment(
-        session, reseller_ids=set(ctx.ids), invoice_ids=ids, txid=txid, chain=chain)
+        session, reseller_ids=set(ctx.ids), invoice_ids=ids, txid=txid, chain=chain,
+        pay_all=body.pay_all, expected_toman=body.expected_toman)
     auto = (
         await payments.try_auto_confirm(session, result.payment.id)
         if result.notify and result.payment is not None else None
@@ -728,10 +750,12 @@ async def pay_txid(
     }
 
 
-@router.post("/pay/screenshot")
+@router.post("/pay/screenshot", response_model=PortalPaymentSubmission, response_model_exclude_unset=True)
 async def pay_screenshot(
     invoice_id: int | None = Form(None),
     invoice_ids: str | None = Form(None),
+    expected_toman: Decimal | None = Form(None),
+    pay_all: bool = Form(False),
     file: UploadFile = File(...),
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -764,7 +788,8 @@ async def pay_screenshot(
 
     try:
         result = await payments.submit_reseller_payment(
-            session, reseller_ids=set(ctx.ids), invoice_ids=ids, screenshot=True)
+            session, reseller_ids=set(ctx.ids), invoice_ids=ids, screenshot=True,
+            pay_all=pay_all is True, expected_toman=expected_toman if isinstance(expected_toman, Decimal) else None)
     except Exception:
         os.unlink(tmp_path)  # no row was created → don't leave the orphan behind
         raise
@@ -812,7 +837,7 @@ class CapBody(BaseModel):
     gb: int
 
 
-@router.post("/subs/{sub_id}/cap")
+@router.post("/subs/{sub_id}/cap", response_model=wire.PortalCapResult, response_model_exclude_unset=True)
 async def sub_cap(
     sub_id: int,
     body: CapBody,
@@ -831,7 +856,7 @@ async def sub_cap(
     return {"ok": True, "gb_cap": sub.gb_cap}
 
 
-@router.post("/subs/{sub_id}/suspend")
+@router.post("/subs/{sub_id}/suspend", response_model=wire.PortalRestrictionResult, response_model_exclude_unset=True)
 async def sub_suspend(
     sub_id: int,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -847,7 +872,7 @@ async def sub_suspend(
     return {"status": action.status.value, "error": action.error}
 
 
-@router.post("/subs/{sub_id}/freeze")
+@router.post("/subs/{sub_id}/freeze", response_model=wire.PortalRestrictionResult, response_model_exclude_unset=True)
 async def sub_freeze(
     sub_id: int,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -866,7 +891,7 @@ async def sub_freeze(
     return {"status": action.status.value, "error": action.error}
 
 
-@router.post("/subs/{sub_id}/restore")
+@router.post("/subs/{sub_id}/restore", response_model=wire.PortalRestrictionResult, response_model_exclude_unset=True)
 async def sub_restore(
     sub_id: int,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -889,7 +914,7 @@ class SupportBody(BaseModel):
     text: str
 
 
-@router.post("/support")
+@router.post("/support", response_model=wire.PortalSuccess, response_model_exclude_unset=True)
 async def support(
     body: SupportBody,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -917,7 +942,7 @@ async def support(
 
 
 # ------------------------------ sub-reseller PDF + capacity ------------------------------
-@router.get("/subs/{sub_id}/pdf")
+@router.get("/subs/{sub_id}/pdf", response_class=FileResponse, responses={200: {"content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}}})
 async def sub_pdf(
     sub_id: int,
     period: str | None = None,
@@ -941,7 +966,7 @@ async def sub_pdf(
     return FileResponse(path, media_type="application/pdf", filename=filename)
 
 
-@router.get("/subs/{sub_id}/sales-by-day")
+@router.get("/subs/{sub_id}/sales-by-day", response_model=list[wire.PortalDailySales], response_model_exclude_unset=True)
 async def sub_sales_by_day(
     sub_id: int,
     period: str | None = None,
@@ -977,12 +1002,13 @@ class BumpBody(BaseModel):
     amount: int
 
 
-@router.post("/subs/{sub_id}/bump-limits")
+@router.post("/subs/{sub_id}/bump-limits", response_model=wire.PortalLimitResult, response_model_exclude_unset=True)
 async def sub_bump_limits(
     sub_id: int,
     body: BumpBody,
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
+    operation_key: str | None = Header(None, alias="Idempotency-Key", max_length=128),
 ) -> dict:
     """Increase a sub-reseller's max_users / max_active_users on the panel (reseller-initiated)."""
     sub = await session.get(Reseller, sub_id)
@@ -992,7 +1018,7 @@ async def sub_bump_limits(
         raise HTTPException(400, "مقدار باید بین ۱ تا ۵۰۰۰ باشد.")
 
     try:
-        new_mu, new_mau = await admin_capacity.bump_limits(session, sub, body.amount)
+        new_mu, new_mau = await admin_capacity.bump_limits(session, sub, body.amount, request_key=operation_key if isinstance(operation_key, str) else None)
     except Exception as exc:  # noqa: BLE001 — surface a clean panel-API error to the client
         raise HTTPException(502, f"خطا در ارتباط با پنل: {exc}") from exc
     return {"max_users": new_mu, "max_active_users": new_mau}
@@ -1002,7 +1028,7 @@ class CanAddAdminBody(BaseModel):
     enabled: bool
 
 
-@router.post("/subs/{sub_id}/can-add-admin")
+@router.post("/subs/{sub_id}/can-add-admin", response_model=wire.PortalAdminResult, response_model_exclude_unset=True)
 async def sub_can_add_admin(
     sub_id: int,
     body: CanAddAdminBody,
@@ -1022,7 +1048,7 @@ async def sub_can_add_admin(
 
 
 # ------------------------------ my capacity ------------------------------
-@router.get("/capacity")
+@router.get("/capacity", response_model=list[wire.PortalOwnCapacity], response_model_exclude_unset=True)
 async def capacity(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),
@@ -1048,7 +1074,7 @@ class CapacityRequestBody(BaseModel):
     note: str | None = None
 
 
-@router.post("/capacity/request")
+@router.post("/capacity/request", response_model=wire.PortalSuccess, response_model_exclude_unset=True)
 async def capacity_request(
     body: CapacityRequestBody,
     ctx: ResellerContext = Depends(get_current_reseller),
@@ -1085,7 +1111,7 @@ async def capacity_request(
 
 
 # ------------------------------ notifications (derived, no table) ------------------------------
-@router.get("/notifications")
+@router.get("/notifications", response_model=wire.PortalNotifications, response_model_exclude_unset=True)
 async def notifications(
     ctx: ResellerContext = Depends(get_current_reseller),
     session: AsyncSession = Depends(get_session),

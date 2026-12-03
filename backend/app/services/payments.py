@@ -22,7 +22,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.codes import payment_code
-from app.models import Invoice, Payment, PaymentSettlement, Reseller
+from app.models import (
+    Invoice,
+    Payment,
+    PaymentRestoreRequest,
+    PaymentSettlement,
+    Reseller,
+)
 from app.models.enums import (
     DeliveryKind,
     InvoiceStatus,
@@ -163,6 +169,8 @@ async def submit_reseller_payment(
     txid: str | None = None,
     chain: str = "bsc",
     screenshot: bool = False,
+    pay_all: bool = False,
+    expected_toman: Decimal | None = None,
 ) -> SubmitResult:
     """Validate + create a PENDING payment for one or more OWED invoices the caller owns. Shared
     by the Telegram bot and the web portal so the safety rules are identical on both surfaces:
@@ -295,6 +303,14 @@ async def submit_reseller_payment(
             )
         fresh_by_id[iid] = fresh
     fresh_list: list[Invoice] = [fresh_by_id[iid] for iid in ids]
+    if expected_toman is not None and sum((Decimal(str(i.amount_toman)) for i in fresh_list), Decimal(0)) != expected_toman:
+        return SubmitResult("quote_changed", "مبلغ فاکتور تغییر کرده است. اطلاعات پرداخت را دوباره بگیرید.")
+    if pay_all:
+        owed = set((await session.scalars(select(Invoice.id).where(
+            Invoice.reseller_id.in_(reseller_ids), Invoice.status.in_(_OWED)))).all())
+        pending = await _pending_invoice_ids_in_sets(session, owed, reseller_ids)
+        if set(ids) != owed - pending:
+            return SubmitResult("quote_changed", "مجموعهٔ بدهی تغییر کرده است. اطلاعات پرداخت را دوباره بگیرید.")
 
     held = await _pending_invoice_ids_in_sets(session, {i.id for i in fresh_list}, reseller_ids)
     if held:
@@ -420,52 +436,38 @@ async def _maybe_restore(
     if await issuance.has_enforcement_debt(session, reseller.id, exclude_invoice_ids=exclude):
         log.info("restore held for reseller %s: another invoice reached the suspension date", reseller.id)
         return
-    try:
-        from app.services import enforcement
-
-        await enforcement.queue_restore(
-            session,
-            reseller,
-            require_no_due=True,
-            reason="payment",
-        )
-    except Exception:  # noqa: BLE001 — enforcement module/credentials may be absent
-        log.info("restore skipped/failed for reseller %s", reseller.id)
+    from app.services import enforcement
+    await enforcement.queue_restore(session, reseller, require_no_due=True, reason="payment", commit=False)
 
 
-async def _restore_settled_resellers(
-    session: AsyncSession, invoices: list[Invoice]
-) -> None:
-    """Evaluate restore for EVERY reseller represented by a settled payment set.
+async def request_settlement_restores(session: AsyncSession, invoices: list[Invoice]) -> None:
+    """Persist the work in the settlement transaction, coalescing requests for the same account."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-    One Telegram account can own reseller rows on several panels, and «پرداخت همهٔ بدهی» is
-    explicitly allowed to settle their invoices across those panels in ONE transfer. The payment's
-    own `reseller_id` is only the FIRST invoice's owner, so restoring just that one left every
-    other panel's reseller suspended even though the debt that suspended them had just been paid —
-    and nothing later corrected it, because dunning only re-escalates, it never restores.
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    for rid in sorted({inv.reseller_id for inv in invoices}):
+        statement = insert(PaymentRestoreRequest).values(reseller_id=rid, requested_at=dt.datetime.now(dt.timezone.utc))
+        await session.execute(statement.on_conflict_do_update(
+            index_elements=["reseller_id"], set_={"requested_at": statement.excluded.requested_at},
+        ))
 
-    Each reseller is judged on its OWN remaining debt: `_maybe_restore` still refuses to lift
-    enforcement while another invoice outside this set has reached the suspension date. Paying
-    panel A's invoice therefore never releases panel B while B has independently qualifying debt.
 
-    Both confirm paths funnel through here so they cannot drift apart again. Safe to re-run: a
-    repeat confirmation re-evaluates the same resellers and `enforcement.queue_restore` returns the
-    already-queued action instead of creating a second one. One reseller's failure must not strand
-    the others, so each is isolated.
-    """
-    seen: set[int] = set()
-    exclude = {inv.id for inv in invoices}
-    for inv in invoices:
-        rid = inv.reseller_id
-        if rid is None or rid in seen:
-            continue
-        seen.add(rid)
+async def process_settlement_restores(session: AsyncSession, reseller_ids: list[int] | None = None) -> None:
+    if reseller_ids is None:
+        reseller_ids = list((await session.scalars(select(PaymentRestoreRequest.reseller_id)
+            .order_by(PaymentRestoreRequest.requested_at, PaymentRestoreRequest.reseller_id).limit(100))).all())
+    for rid in sorted(set(reseller_ids)):
         try:
-            await _maybe_restore(
-                session, await session.get(Reseller, rid), exclude_invoice_ids=exclude
-            )
-        except Exception:  # noqa: BLE001 — one panel being unreachable must not skip the rest
-            log.warning("restore evaluation failed for reseller %s", rid, exc_info=True)
+            async with session.begin_nested():
+                request = await session.scalar(select(PaymentRestoreRequest).where(
+                    PaymentRestoreRequest.reseller_id == rid).with_for_update(skip_locked=True))
+                if request is not None:
+                    await _maybe_restore(session, await session.get(Reseller, rid))
+                    await session.delete(request)
+        except Exception:
+            log.exception("Payment restore remains queued for reseller %s", rid)
+        await session.commit()
 
 
 async def discard_unproven_screenshot(session: AsyncSession, payment_id: int) -> bool:
@@ -1142,6 +1144,10 @@ async def verify_payment(
     # deposit must cover the SUM of the still-owed invoices in the set.
     set_ids = _settled_ids(payment) or ([payment.invoice_id] if payment.invoice_id else [])
     all_in_set = await _lock_invoices(session, set_ids)
+    if payment.amount_toman is not None and Decimal(str(payment.amount_toman)) != sum(
+        (Decimal(str(i.amount_toman)) for i in all_in_set), Decimal(0)
+    ):
+        return PaymentResult("pending", False, "مبلغ فاکتور نسبت به زمان ثبت پرداخت تغییر کرده است. بررسی مالک لازم است.")
     targets = [t for t in all_in_set if t.status in _OWED]
     if not targets:
         # No owed member. Auto-closing is only safe when the WHOLE set demonstrably exists and
@@ -1207,8 +1213,9 @@ async def verify_payment(
         payment.invoice_id = set_ids[0]
         payment.settled_invoice_ids = ",".join(str(i) for i in set_ids)
         await _sync_settlements(session, payment)
+    await request_settlement_restores(session, targets)
     await session.commit()
-    await _restore_settled_resellers(session, targets)
+    await process_settlement_restores(session, [inv.reseller_id for inv in targets])
 
     period = _periods_label([t.period_label for t in targets])
     msg = await _payment_received_text(session, period, payment.id)
@@ -1292,26 +1299,26 @@ async def _settled_amount_usdt(session: AsyncSession, payment: Payment) -> float
     return float(sum(Decimal(str(inv.amount_usdt or 0)) for inv in rows))
 
 
-async def _settled_by_other_confirmed(
-    session: AsyncSession, invoice_id: int, exclude_payment_id: int
-) -> bool:
-    """True if a DIFFERENT confirmed payment also settled this invoice. Reversing/deleting one
-    payment must not un-pay an invoice that another confirmed payment still settles — otherwise
-    rejecting a duplicate/mis-clicked payment would wrongly mark a genuinely-paid invoice owed.
-    Single indexed EXISTS-style query on the settlements table."""
-    row = (
-        await session.execute(
-            select(PaymentSettlement.payment_id)
-            .join(Payment, Payment.id == PaymentSettlement.payment_id)
-            .where(
-                Payment.status == PaymentStatus.confirmed,
-                Payment.id != exclude_payment_id,
-                PaymentSettlement.invoice_id == invoice_id,
-            )
-            .limit(1)
-        )
-    ).scalars().first()
-    return row is not None
+async def _other_confirmed_settlements(
+    session: AsyncSession, invoice_ids: list[int], exclude_payment_id: int
+) -> dict[int, Payment]:
+    """Find the most recently verified surviving receipt for each invoice."""
+    links = select(PaymentSettlement.invoice_id, PaymentSettlement.payment_id).where(
+        PaymentSettlement.invoice_id.in_(invoice_ids),
+    ).union(
+        select(Payment.invoice_id, Payment.id).where(Payment.invoice_id.in_(invoice_ids)),
+    ).subquery()
+    rows = await session.execute(
+        select(links.c.invoice_id, Payment)
+        .join(Payment, Payment.id == links.c.payment_id)
+        .where(Payment.status == PaymentStatus.confirmed, Payment.id != exclude_payment_id)
+        .order_by(Payment.verified_at.desc().nulls_last(), Payment.id.desc())
+        .execution_options(populate_existing=True)
+    )
+    remaining: dict[int, Payment] = {}
+    for invoice_id, covering_payment in rows:
+        remaining.setdefault(invoice_id, covering_payment)
+    return remaining
 
 
 async def _lock_invoices(session: AsyncSession, ids: list[int]) -> list[Invoice]:
@@ -1340,17 +1347,21 @@ async def _revert_settled_invoices(
     if not ids:
         return
     rows = await _lock_invoices(session, ids)
+    remaining = await _other_confirmed_settlements(session, ids, payment.id)
     for inv in rows:
         if inv.status != InvoiceStatus.paid:
             continue
-        if await _settled_by_other_confirmed(session, inv.id, payment.id):
-            continue  # still settled elsewhere — leave it paid
-        inv.status = InvoiceStatus.sent
-        inv.paid_at = None
-        await dunning.reset_cycle(session, inv, restamp_sent_at=True)
-        r = await session.get(Reseller, inv.reseller_id)
-        # record() clears the stale txid because the invoice is no longer paid.
-        await financial_archive.record(session, inv, reseller=r)
+        covering_payment = remaining.get(inv.id)
+        if covering_payment is None:
+            inv.status = InvoiceStatus.sent
+            inv.paid_at = None
+            await dunning.reset_cycle(session, inv, restamp_sent_at=True)
+        elif covering_payment.verified_at is not None:
+            inv.paid_at = covering_payment.verified_at
+        await financial_archive.record(
+            session, inv, txid=covering_payment.txid if covering_payment else None,
+            replace_txid=True, strict=True,
+        )
 
 
 async def _mark_invoices_paid(
@@ -1367,14 +1378,14 @@ async def _mark_invoices_paid(
         inv.status = InvoiceStatus.paid
         inv.paid_at = now
         reseller = await session.get(Reseller, inv.reseller_id)
-        await financial_archive.record(session, inv, reseller=reseller, txid=payment.txid)
+        await financial_archive.record(session, inv, reseller=reseller, txid=payment.txid, strict=True)
 
 
 async def record_manual_payment(session: AsyncSession, invoice: Invoice) -> Payment:
     """Create the confirmed `manual` Payment row behind a panel «ثبت پرداخت» (mark-paid).
 
     Marking an invoice paid by hand used to leave NO payment row, so
-    `_settled_by_other_confirmed` couldn't see the settlement — rejecting an unrelated pending
+    the settlement lookup couldn't see it — rejecting an unrelated pending
     payment that also covered the invoice would wrongly un-pay it. The row makes the manual
     settlement first-class: visible in the panel's payments list and protective on revert.
     Does not commit; the caller owns the transaction."""
@@ -1398,7 +1409,7 @@ async def record_manual_payment(session: AsyncSession, invoice: Invoice) -> Paym
 async def retire_manual_payments(session: AsyncSession, invoice: Invoice) -> int:
     """Reject the confirmed single-invoice `manual` rows covering this invoice (used by
     unmark-paid). A confirmed manual row must not outlive its un-paid invoice — it would
-    wrongly shield the invoice from a later revert via `_settled_by_other_confirmed`.
+    wrongly shield the invoice from a later reversal.
     Rows covering OTHER invoices too are left alone (the owner manages those explicitly).
     Does not commit; returns the number of rows retired."""
     rows = (
@@ -1422,7 +1433,9 @@ async def retire_manual_payments(session: AsyncSession, invoice: Invoice) -> int
     return n
 
 
-async def confirm_manually(session: AsyncSession, payment_id: int) -> PaymentResult:
+async def confirm_manually(
+    session: AsyncSession, payment_id: int, *, reviewed_total: Decimal | None = None,
+) -> PaymentResult:
     """Owner override: mark a payment confirmed (without on-chain verification) for ALL the
     invoices it covers — a payment may settle several invoices (one transfer for several debts).
 
@@ -1430,7 +1443,7 @@ async def confirm_manually(session: AsyncSession, payment_id: int) -> PaymentRes
     is notified only when the status actually CHANGES to confirmed (re-confirming an already-
     confirmed payment is silent), so a double-click doesn't spam them.
     """
-    return await _confirm_payment(session, payment_id, note_tag="[manually confirmed]")
+    return await _confirm_payment(session, payment_id, note_tag="[manually confirmed]", reviewed_total=reviewed_total)
 
 
 async def _confirm_payment(
@@ -1439,6 +1452,7 @@ async def _confirm_payment(
     *,
     note_tag: str,
     require_pending: bool = False,
+    reviewed_total: Decimal | None = None,
 ) -> PaymentResult:
     """THE settlement path behind every confirm (owner-manual and on-chain auto-confirm).
 
@@ -1484,6 +1498,13 @@ async def _confirm_payment(
             "فاکتورِ مرتبط با این پرداخت دیگر وجود ندارد؛ ابتدا فاکتور را دوباره صادر کنید و سپس "
             "پرداخت را به آن متصل کنید.",
         )
+    current_total = sum((Decimal(str(i.amount_toman)) for i in all_in_set), Decimal(0))
+    submitted = payment.amount_toman
+    if not was_confirmed and submitted is not None and current_total != Decimal(str(submitted)):
+        if reviewed_total != current_total:
+            return PaymentResult("pending", False,
+                f"مبلغ زمان ثبت رسید {submitted:,.0f} و جمع فعلی {current_total:,.0f} تومان است. "
+                "مالک باید اختلاف را در پنل پرداخت‌ها بررسی کند.", detail="amount_changed")
     targets = [inv for inv in all_in_set if inv.status in _OWED]
 
     await _mark_invoices_paid(session, targets, payment)
@@ -1499,10 +1520,11 @@ async def _confirm_payment(
             )
     if note_tag and note_tag not in (payment.note or ""):
         payment.note = (payment.note or "") + " " + note_tag
+    await request_settlement_restores(session, all_in_set)
     await session.commit()
 
     if all_in_set:
-        await _restore_settled_resellers(session, all_in_set)
+        await process_settlement_restores(session, [inv.reseller_id for inv in all_in_set])
 
     if reseller is not None and not was_confirmed:
         period = _periods_label([inv.period_label for inv in all_in_set])

@@ -95,3 +95,11 @@ class PaymentSettlement(Base):
     invoice_id: Mapped[int] = mapped_column(
         ForeignKey("invoices.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+
+
+class PaymentRestoreRequest(Base):
+    """Re-evaluate this account after settlement, including after a worker restart."""
+    __tablename__ = "payment_restore_requests"
+
+    reseller_id: Mapped[int] = mapped_column(ForeignKey("resellers.id", ondelete="CASCADE"), primary_key=True)
+    requested_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)

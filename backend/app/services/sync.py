@@ -422,6 +422,8 @@ async def sync_all(session: AsyncSession) -> list[SyncRun]:
     panel_ids = (
         await session.execute(select(Panel.id).where(Panel.enabled.is_(True), Panel.maintenance.is_(False)))
     ).scalars().all()
+    # The coordinator only collected IDs. Release its connection before awaiting workers.
+    await session.commit()
     sem = asyncio.Semaphore(_SYNC_ALL_CONCURRENCY)
 
     async def _one(pid: int) -> SyncRun | None:
@@ -430,6 +432,8 @@ async def sync_all(session: AsyncSession) -> list[SyncRun]:
                 panel = await s.get(Panel, pid)
                 if panel is None:
                     return None
+                # SessionLocal retains the loaded connection parameters across commit.
+                await s.commit()
                 try:
                     return await sync_panel(s, panel)
                 except Exception:  # noqa: BLE001 — one bad panel must not abort the rest

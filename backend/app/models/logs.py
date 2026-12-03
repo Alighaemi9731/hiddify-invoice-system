@@ -42,6 +42,7 @@ class DeliveryLog(Base):
     kind: Mapped[DeliveryKind] = mapped_column(
         Enum(DeliveryKind, native_enum=False, length=16), default=DeliveryKind.generic
     )
+    invoice_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     channel: Mapped[str] = mapped_column(String(16), default="telegram")
     status: Mapped[DeliveryStatus] = mapped_column(
         Enum(DeliveryStatus, native_enum=False, length=16)

@@ -184,8 +184,9 @@ jobs:
           [ -n "$PIN" ] && [ "$PIN" = "$DBV" ]
       - name: No unhealthy containers
         run: |
-          bad=$(docker compose --env-file .env.staging -f deploy/docker-compose.staging.yml ps             --format '{{.Name}} {{.Status}}' | grep -vE '\(healthy\)|Up' || true)
-          [ -z "$bad" ] || { echo "unhealthy: $bad"; exit 1; }
+          compose=(docker compose --env-file .env.staging -f deploy/docker-compose.staging.yml)
+          "${compose[@]}" config --services > "$RUNNER_TEMP/expected-services"
+          "${compose[@]}" ps --all --format json | python3 deploy/check-compose-health.py "$RUNNER_TEMP/expected-services" db backend
       - name: Collect logs on failure
         if: failure()
         run: |

@@ -94,10 +94,13 @@ async def issue_invoice(session: AsyncSession, invoice_id: int) -> bool:
         return await issue_locked(session, inv)
 
 
-async def issue_period(session: AsyncSession, period: str) -> dict:
-    ids = list((await session.scalars(select(Invoice.id).where(
-        Invoice.period_label == period, Invoice.status == InvoiceStatus.draft,
-    ).order_by(Invoice.id))).all())
+async def issue_period(
+    session: AsyncSession, period: str, *, invoice_ids: list[int] | None = None,
+) -> dict:
+    query = select(Invoice.id).where(Invoice.period_label == period, Invoice.status == InvoiceStatus.draft)
+    if invoice_ids is not None:
+        query = query.where(Invoice.id.in_(invoice_ids))
+    ids = (await session.scalars(query.order_by(Invoice.id))).all()
     issued = 0
     skipped = []
     for invoice_id in ids:

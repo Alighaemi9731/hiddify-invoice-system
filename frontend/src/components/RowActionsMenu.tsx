@@ -30,7 +30,7 @@ export function RowActionIcons({ actions }: { actions: RowAction[] }) {
         <Tooltip key={a.key} title={a.tooltip ?? a.label}>
           {/* span keeps the tooltip working while the button is disabled */}
           <span>
-            <IconButton size="small" color={a.color ?? "default"} disabled={a.disabled} onClick={a.onClick}>
+            <IconButton aria-label={a.label} size="small" color={a.color ?? "default"} disabled={a.disabled} onClick={a.onClick}>
               {a.icon}
             </IconButton>
           </span>

@@ -105,8 +105,29 @@ def tehran_bounds(day_from: dt.date, day_to: dt.date) -> tuple[dt.datetime, dt.d
     return start, end
 
 
+def recognized_at():
+    return func.coalesce(StorefrontWalletTxn.decided_at, StorefrontWalletTxn.created_at)
+
+
+def plan_sale_amount():
+    return case((StorefrontWalletTxn.id.is_not(None), -StorefrontWalletTxn.amount_toman),
+                else_=StorefrontOperation.price_toman)
+
+
+def join_plan_sale(query):
+    return query.select_from(StorefrontOperation).outerjoin(StorefrontWalletTxn, and_(
+        StorefrontWalletTxn.id == StorefrontOperation.debit_txn_id,
+        StorefrontWalletTxn.kind == "purchase", StorefrontWalletTxn.status == "done",
+        StorefrontWalletTxn.amount_toman < 0,
+    ))
+
+
+def plan_sale_date():
+    return func.coalesce(StorefrontWalletTxn.decided_at, StorefrontWalletTxn.created_at, StorefrontOperation.created_at)
+
+
 def _period_condition(start: dt.datetime, end: dt.datetime):
-    return and_(StorefrontWalletTxn.created_at >= start, StorefrontWalletTxn.created_at < end)
+    return and_(recognized_at() >= start, recognized_at() < end)
 
 
 async def _daily_sales(
@@ -122,14 +143,14 @@ async def _daily_sales(
     """
     start, end = tehran_bounds(day_from, day_to)
     rows = (await session.execute(
-        select(StorefrontWalletTxn.created_at, StorefrontWalletTxn.kind,
+        select(recognized_at(), StorefrontWalletTxn.kind,
                StorefrontWalletTxn.amount_toman)
         .where(
             StorefrontWalletTxn.storefront_bot_id == storefront_id,
             StorefrontWalletTxn.status == "done",
             StorefrontWalletTxn.kind.in_(("purchase", "refund", "renew_reversal")),
-            StorefrontWalletTxn.created_at >= start,
-            StorefrontWalletTxn.created_at < end,
+            recognized_at() >= start,
+            recognized_at() < end,
         )
     )).all()
 
@@ -170,17 +191,17 @@ async def _top_plans(
     """
     start, end = tehran_bounds(day_from, day_to)
     rows = (await session.execute(
-        select(
+        join_plan_sale(select(
             StorefrontOperation.plan_id,
             func.count(StorefrontOperation.id),
-            func.coalesce(func.sum(StorefrontOperation.price_toman), 0),
-        )
+            func.coalesce(func.sum(plan_sale_amount()), 0),
+        ))
         .where(
             StorefrontOperation.storefront_bot_id == storefront_id,
             StorefrontOperation.status == "done",
             StorefrontOperation.op_type.in_(("purchase", "renewal")),
-            StorefrontOperation.created_at >= start,
-            StorefrontOperation.created_at < end,
+            plan_sale_date() >= start,
+            plan_sale_date() < end,
         )
         .group_by(StorefrontOperation.plan_id)
     )).all()

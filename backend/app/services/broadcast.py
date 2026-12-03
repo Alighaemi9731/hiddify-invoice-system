@@ -6,10 +6,8 @@ The audience always starts from ONE base set — the top-level resellers shown i
 (`reseller_stats.load_billable_roots`). Every filter only narrows that set down; it never
 sends to sub-resellers, billing-exempt resellers, or removed admins.
 
-Sending is standard-broadcast style: the request resolves the recipients fast and returns; the
-actual send runs in the BACKGROUND with bounded concurrency + a global rate limit, and a summary
-is pushed to the owner's Telegram at the end. Nothing is written to the database — only a tiny
-in-memory snapshot of the current run (for the panel's live progress) + the server log.
+Owner web runs persist in broadcast_queue. The immediate bot path uses bounded concurrency
+and sends the owner a summary when it finishes.
 """
 from __future__ import annotations
 
@@ -22,11 +20,18 @@ import json
 import logging
 import math
 from collections.abc import Callable
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired
 
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNotFound,
+    TelegramRetryAfter,
+    TelegramUnauthorizedError,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from typing_extensions import TypedDict
 
 from app.bot.telegram import build_bot
 from app.core.config import settings
@@ -83,12 +88,13 @@ async def send_with_flood_control(
     reply_markup: Any = None,
     parse_mode: str | None = None,
     max_retry: int = BROADCAST_MAX_RETRY,
+    distinguish_unknown: bool = False,
 ) -> str:
-    """Send ONE message under the shared flood-control policy and classify the outcome:
-    "sent" — delivered; "blocked" — the user blocked the bot (permanent — callers must not
-    retry); "failed" — transient/unknown (429 past the retry budget, network, dead bot —
-    callers may retry on a later run). Every attempt first acquires the global rate
-    limiter; a 429 sleeps its `retry_after` and retries the SAME recipient."""
+    """Send one message under the shared flood-control policy.
+
+    Durable callers distinguish a definite API rejection from a lost acknowledgement.
+    A rate-limit rejection retries the same recipient within the configured budget.
+    """
     kwargs: dict[str, Any] = {"parse_mode": parse_mode}
     if reply_markup is not None:
         kwargs["reply_markup"] = reply_markup
@@ -102,8 +108,10 @@ async def send_with_flood_control(
             continue
         except TelegramForbiddenError:                # user blocked the bot → no retry
             return "blocked"
-        except Exception:  # noqa: BLE001
+        except (TelegramBadRequest, TelegramNotFound, TelegramUnauthorizedError):
             return "failed"
+        except Exception:  # noqa: BLE001
+            return "unknown" if distinguish_unknown else "failed"
     return "failed"                                   # kept hitting 429 past the retry budget
 
 

@@ -7,7 +7,8 @@ snapshots, the same way the invoice engine does for a bundle.
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, replace
 from typing import TypedDict
 
 from sqlalchemy import select
@@ -254,6 +255,7 @@ def _billable_gb_for_period(
     deleted_full_quota_over_gb: float = 0.0,
     exclude_user_uuids: set[str] | None = None,
     cap_gb_by_uuid: dict[str, float] | None = None,
+    base_by_day: list[float] | None = None,
 ) -> tuple[float, int]:
     """Sum of billable GB (and count) of services created in `period`, using the invoice
     engine's EXACT per-user rule via `billable_gb_for_user` — free threshold, excluded sizes,
@@ -275,6 +277,8 @@ def _billable_gb_for_period(
             continue
         gb += res[0]
         cnt += 1
+        if base_by_day is not None and u.start_date is not None:
+            base_by_day[u.start_date.day - 1] += res[0]
     return round(gb, 2), cnt
 
 
@@ -331,8 +335,9 @@ async def _node_ctx(
     reseller: Reseller,
     *,
     _panel_resellers: list[Reseller] | None = None,
+    descendants: list[Reseller] | None = None,
 ) -> _NodeCtx:
-    descendants = await node_descendants(
+    descendants = descendants if descendants is not None else await node_descendants(
         session, reseller, _panel_resellers=_panel_resellers
     )
     uuids = {d.admin_uuid for d in descendants}
@@ -359,6 +364,19 @@ async def _node_ctx(
     )
 
 
+async def monthly_sales_detail(
+    session: AsyncSession, reseller: Reseller, period: Period,
+) -> tuple[MonthSummary, list[float]]:
+    ctx = await _node_ctx(session, reseller)
+    extras = await metering.bundle_extra_many(
+        session, reseller.panel_id, ctx.uuids, [period.label], ctx.free_threshold,
+        exclude_user_uuids=ctx.trial_uuids,
+    )
+    base_by_day = [0.0] * period.end.day
+    total, = _month_summaries(ctx, [period], extras, base_by_day=base_by_day)
+    return total, [gb * ctx.price for gb in base_by_day]
+
+
 async def node_months(
     session: AsyncSession, reseller: Reseller, *, months: int,
     _ctx: _NodeCtx | None = None,
@@ -375,11 +393,17 @@ async def node_months(
         session, reseller.panel_id, ctx.uuids, [p.label for p in periods],
         ctx.free_threshold, exclude_user_uuids=ctx.trial_uuids,
     )
+    return _month_summaries(ctx, periods, extras)
+
+
+def _month_summaries(
+    ctx: _NodeCtx, periods: list[Period], extras: dict, *, base_by_day: list[float] | None = None,
+) -> list[MonthSummary]:
     by_month: list[MonthSummary] = []
     for p in periods:
         base_gb, cnt = _billable_gb_for_period(
             ctx.users, p, ctx.free_threshold, ctx.excluded, ctx.psa, ctx.deleted_over,
-            ctx.trial_uuids, ctx.caps,
+            ctx.trial_uuids, ctx.caps, base_by_day,
         )
         extra = extras.get(p.label) or {"gb": 0.0, "lines": []}
         gb = round(base_gb + float(extra.get("gb", 0) or 0), 3)
@@ -402,6 +426,40 @@ async def node_report(
     ctx = await _node_ctx(session, reseller, _panel_resellers=_panel_resellers)
     by_month = await node_months(session, reseller, months=months, _ctx=ctx)
 
+    return _report_values(reseller, ctx, by_month)
+
+
+async def child_reports(
+    session: AsyncSession, nodes: list[Reseller], panel_resellers: list[Reseller], months: int,
+) -> dict[int, dict]:
+    """Build every direct child's figures from shared panel data and bounded monthly reads."""
+    if not nodes:
+        return {}
+    children = build_children_map(panel_resellers)
+    branches = [collect_descendants(node, children) for node in nodes]
+    unique = {r.id: r for branch in branches for r in branch}
+    base = await _node_ctx(session, nodes[0], descendants=list(unique.values()))
+    default_price = await pricing.get_default_price_per_gb(session)
+    periods = _last_months(months)
+    bundles = [{r.admin_uuid for r in branch} for branch in branches]
+    users_by_admin: dict[str, list[EndUserSnapshot]] = defaultdict(list)
+    for user in base.users:
+        if user.added_by_uuid is not None:
+            users_by_admin[user.added_by_uuid].append(user)
+    extras = {p.label: await metering.bundle_extra_for_bundles(
+        session, nodes[0].panel_id, bundles, p.label, base.free_threshold, base.trial_uuids,
+    ) for p in periods}
+    result = {}
+    for idx, node in enumerate(nodes):
+        owners = bundles[idx]
+        ctx = replace(base, descendants=branches[idx], uuids=owners, price=int(node.price_per_gb or default_price),
+                      users=[u for owner in owners for u in users_by_admin[owner]])
+        by_month = _month_summaries(ctx, periods, {key: values[idx] for key, values in extras.items()})
+        result[node.id] = _report_values(node, ctx, by_month)
+    return result
+
+
+def _report_values(reseller: Reseller, ctx: _NodeCtx, by_month: list[MonthSummary]) -> dict:
     # Current-month progress against the parent-set GB cap (the bot shows this so the
     # parent can see how much of the sub's monthly quota is used).
     this_period = current_month()

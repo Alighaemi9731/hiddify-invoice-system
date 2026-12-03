@@ -430,6 +430,12 @@ async def _recompute_invoice(
     # Serialize against concurrent generation/recompute (after the optional sync's own commit,
     # so the lock is held through this recompute's single final commit).
     await _serialize_billing(session)
+    locked = await session.get(Invoice, invoice.id, with_for_update=True, populate_existing=True)
+    if locked is None:
+        raise ValueError("invoice disappeared during recompute")
+    if locked.status == InvoiceStatus.paid:
+        raise ValueError("paid invoice cannot be recomputed")
+    invoice = locked
 
     period = Period(invoice.period_start, invoice.period_end)
     default_price = await pricing.get_default_price_per_gb(session)
@@ -482,6 +488,7 @@ async def _recompute_invoice(
     )
 
     await session.execute(delete(InvoiceLine).where(InvoiceLine.invoice_id == invoice.id))
+    invoice.content_version += 1
     invoice.usage_gb = totals.total_gb
     invoice.users_count = totals.users_count
     invoice.price_per_gb = price
@@ -495,7 +502,7 @@ async def _recompute_invoice(
     )
     invoice.usdt_rate = rate
     invoice.amount_usdt = float(pricing.toman_to_usdt(invoice.amount_toman, rate))
-    await financial_archive.record(session, invoice)
+    await financial_archive.record(session, invoice, strict=True)
     await session.commit()
     return {"synced": synced, "found": bundle is not None,
             "amount_toman": float(invoice.amount_toman), "usage_gb": float(invoice.usage_gb)}
@@ -653,7 +660,7 @@ async def _persist_bundle(
                 Invoice.reseller_id == reseller.id,
                 Invoice.period_start == period.start,
                 Invoice.period_end == period.end,
-            )
+            ).with_for_update().execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
 
@@ -669,6 +676,7 @@ async def _persist_bundle(
 
     if existing:
         invoice = existing
+        invoice.content_version += 1
         # Clear old lines before recomputation (explicit delete avoids a lazy load).
         await session.execute(
             delete(InvoiceLine).where(InvoiceLine.invoice_id == invoice.id)
@@ -701,7 +709,7 @@ async def _persist_bundle(
     )
 
     # Mirror into the durable financial ledger (survives wipes / panel removal).
-    await financial_archive.record(session, invoice, panel=panel, reseller=reseller)
+    await financial_archive.record(session, invoice, panel=panel, reseller=reseller, strict=True)
 
     summary.total_amount_toman += totals.amount_toman
     summary.invoice_ids.append(invoice.id)

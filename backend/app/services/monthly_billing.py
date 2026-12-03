@@ -66,8 +66,8 @@ async def run_due(
         try:
             await sync_service.sync_all(session)
             summary = await invoicing.generate_invoices(session, period)
-            issued = await issuance.issue_period(session, period.label)
-            sent = await delivery.send_period(session, period.label)
+            issued = await issuance.issue_period(session, period.label, invoice_ids=summary.invoice_ids)
+            sent = await delivery.send_period(session, period.label, issued_only=True)
             result: dict[str, Any] = {
                 "period": period.label, "created": summary.created,
                 "updated": summary.updated, "amount_toman": float(summary.total_amount_toman),

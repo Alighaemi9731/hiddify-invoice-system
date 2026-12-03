@@ -28,6 +28,7 @@ from app.core.storefront_access import (
     list_owned_storefronts,
 )
 from app.models import StorefrontWalletTxn
+from app.schemas import storefront_read as wire
 from app.schemas.portal_storefront import (
     StorefrontBroadcastBody,
     StorefrontBulkDecisionBody,
@@ -895,7 +896,7 @@ def _bad(code: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"code": code})
 
 
-@router.get("/{shop_id}/customers")
+@router.get("/{shop_id}/customers", response_model=wire.SFKeysetPage[wire.SFCustomerListItem], response_model_exclude_unset=True)
 async def storefront_customers_list(
     shop_id: int,
     q: str | None = Query(None),
@@ -920,7 +921,7 @@ async def storefront_customers_list(
     return {"items": items, "next_cursor": next_cursor}
 
 
-@router.get("/{shop_id}/customers/{customer_id}")
+@router.get("/{shop_id}/customers/{customer_id}", response_model=wire.SFCustomerDetail, response_model_exclude_unset=True)
 async def storefront_customer_detail(
     shop_id: int, customer_id: int,
     access: StorefrontAccess = Depends(get_storefront_access),
@@ -932,7 +933,7 @@ async def storefront_customer_detail(
     return detail
 
 
-@router.get("/{shop_id}/customers/{customer_id}/ledger")
+@router.get("/{shop_id}/customers/{customer_id}/ledger", response_model=wire.SFKeysetPage[wire.SFLedgerRow], response_model_exclude_unset=True)
 async def storefront_customer_ledger(
     shop_id: int, customer_id: int,
     kind: str | None = Query(None),
@@ -964,7 +965,7 @@ async def storefront_customer_ledger(
     return {"items": items, "next_cursor": next_cursor}
 
 
-@router.get("/{shop_id}/customers/{customer_id}/orders")
+@router.get("/{shop_id}/customers/{customer_id}/orders", response_model=wire.SFKeysetPage[wire.SFOrderCard], response_model_exclude_unset=True)
 async def storefront_customer_orders(
     shop_id: int, customer_id: int,
     status: str | None = Query(None),
@@ -986,7 +987,7 @@ async def storefront_customer_orders(
     return {"items": items, "next_cursor": next_cursor}
 
 
-@router.get("/{shop_id}/orders/{order_id}")
+@router.get("/{shop_id}/orders/{order_id}", response_model=wire.SFOrderDetail, response_model_exclude_unset=True)
 async def storefront_order_detail(
     shop_id: int, order_id: int,
     access: StorefrontAccess = Depends(get_storefront_access),
@@ -1020,7 +1021,7 @@ async def storefront_customer_status(
     return _mutation_dict(response, result)
 
 
-@router.post("/{shop_id}/orders/{order_id}/refresh")
+@router.post("/{shop_id}/orders/{order_id}/refresh", response_model=wire.SFOrderRefresh, response_model_exclude_unset=True)
 async def storefront_order_refresh(
     shop_id: int, order_id: int,
     access: StorefrontAccess = Depends(get_storefront_access),
@@ -1116,7 +1117,7 @@ _TOPUP_METHODS = {"card", "usdt", "ton"}
 _PROOF_ROOT = "data/storefront_proofs"
 
 
-@router.get("/{shop_id}/topups")
+@router.get("/{shop_id}/topups", response_model=wire.SFTopupsPage, response_model_exclude_unset=True)
 async def storefront_topups_list(
     shop_id: int,
     status: str | None = Query(None),
@@ -1150,7 +1151,7 @@ async def storefront_topups_list(
     return {"items": items, "next_cursor": next_cursor, "total_hint": None}
 
 
-@router.get("/{shop_id}/topups/{txn_id}")
+@router.get("/{shop_id}/topups/{txn_id}", response_model=wire.SFTopupDetail, response_model_exclude_unset=True)
 async def storefront_topup_detail(
     shop_id: int, txn_id: int,
     access: StorefrontAccess = Depends(get_storefront_access),
@@ -1259,7 +1260,7 @@ async def storefront_wallet_adjustment(
 
 # ─────────────────────────── credit codes ────────────────────────────────────
 
-@router.get("/{shop_id}/credits")
+@router.get("/{shop_id}/credits", response_model=wire.SFCreditCodesPage, response_model_exclude_unset=True)
 async def storefront_credits_list(
     shop_id: int,
     include_archived: bool = Query(False),
@@ -1374,7 +1375,7 @@ async def storefront_credit_archive(
     return _mutation_dict(response, result)
 
 
-@router.get("/{shop_id}/credits/{code_id}/usage")
+@router.get("/{shop_id}/credits/{code_id}/usage", response_model=wire.SFCreditUsage, response_model_exclude_unset=True)
 async def storefront_credit_usage(
     shop_id: int, code_id: int,
     access: StorefrontAccess = Depends(get_storefront_access),
@@ -1388,7 +1389,7 @@ async def storefront_credit_usage(
         _raise_admin_error(exc)
 
 
-@router.get("/{shop_id}/credits/{code_id}/redemptions")
+@router.get("/{shop_id}/credits/{code_id}/redemptions", response_model=wire.SFCreditRedemptionsPage, response_model_exclude_unset=True)
 async def storefront_credit_redemptions(
     shop_id: int, code_id: int,
     cursor: str | None = Query(None),
@@ -1408,7 +1409,7 @@ async def storefront_credit_redemptions(
 
 # ─────────────────────── communications (broadcast + direct) ──────────────────
 
-@router.get("/{shop_id}/audience/preview")
+@router.get("/{shop_id}/audience/preview", response_model=wire.SFAudiencePreview, response_model_exclude_unset=True)
 async def storefront_audience_preview(
     shop_id: int,
     segment: str = Query(...),
@@ -1423,7 +1424,7 @@ async def storefront_audience_preview(
         _raise_admin_error(exc)
 
 
-@router.get("/{shop_id}/broadcasts")
+@router.get("/{shop_id}/broadcasts", response_model=wire.SFBroadcastsPage, response_model_exclude_unset=True)
 async def storefront_broadcasts_list(
     shop_id: int,
     cursor: str | None = Query(None),
@@ -1465,7 +1466,7 @@ async def storefront_broadcast_create(
     return out
 
 
-@router.get("/{shop_id}/broadcasts/{job_id}")
+@router.get("/{shop_id}/broadcasts/{job_id}", response_model=wire.SFBroadcastDetail, response_model_exclude_unset=True)
 async def storefront_broadcast_status(
     shop_id: int, job_id: int,
     access: StorefrontAccess = Depends(get_storefront_access),

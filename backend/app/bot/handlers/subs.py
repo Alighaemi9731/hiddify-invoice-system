@@ -272,7 +272,7 @@ async def on_owner_cap_bump_text(message: Message, state: FSMContext) -> None:
             return
         rname = r.name
         try:
-            new_mu, _new_mau = await admin_capacity.bump_limits(s, r, amount)
+            new_mu, _new_mau = await admin_capacity.bump_limits(s, r, amount, request_key=f"bot-text:{message.chat.id}:{message.message_id}")
         except Exception as exc:  # noqa: BLE001
             await message.answer(f"❌ افزایش ظرفیت ناموفق بود: {exc}")
             return

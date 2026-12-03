@@ -79,3 +79,29 @@ class SyncTestResult(BaseModel):
     admin_count: int = 0
     user_count: int = 0
     error: str | None = None
+
+
+class PanelSyncAccepted(BaseModel):
+    status: str
+    panel_id: int
+
+
+class PanelSyncAllAccepted(BaseModel):
+    status: str
+    panels: int
+
+
+class PanelPreflightOut(BaseModel):
+    generation: int
+    backup: bool
+    bulk: bool
+    password: bool | str
+    ready: bool
+    admins: int
+    users: int
+    deleted_users: int | None = None
+
+
+class PanelMaintenanceOut(BaseModel):
+    maintenance: bool
+    preflight: PanelPreflightOut | None = None

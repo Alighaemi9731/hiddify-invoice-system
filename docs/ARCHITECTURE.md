@@ -274,17 +274,20 @@ release an independent financial suspension. The bot and portal remain available
 and payment while panel service is suspended.
 
 
-## Compact invoice display and verified end-user removal
+## Invoice state, Telegram delivery and verified end-user removal
 
-Invoice storage and collection rules remain unchanged. `display_status` is the single status shown
-in the owner table, mobile cards and CSV. Undelivered unpaid invoices display «پیش‌نویس»;
-paid/canceled states keep their familiar names. Existing «مسدود» remains for manual suspensions;
-«مسدود مالی» and «مسدود به‌دلیل عدم ثبت ربات» describe the two automatic causes. Original
-suspension actions determine the cause; later users-only reassertions do not replace it. The
-optional `display_status` API filter uses the same SQL projection for pagination, counts and sums;
-the original `status` API filter and stored enum remain backward compatible. Discard-drafts still
-removes only genuinely unissued rows, never issued debt displayed as an undelivered draft. No
-collection or first-delivery timestamps are modified by this presentation change.
+Invoice lists and CSV show the financial state and delivery of the current content version.
+`issued` is the financial projection of the stored `sent` value. An issued invoice can be
+`undelivered` while its collection clock runs. `last_delivered_at` records the most recent
+successful delivery, including a previous version. Older successes with no known content version
+display `unknown`. Clients can filter export and list data by `financial_status` and
+`message_delivery`. The legacy `display_status` and `status` filters retain their existing
+semantics. Discarding drafts affects only genuinely unissued records.
+
+Preparing a delivery captures a versioned snapshot. Rendering and Telegram calls run after the
+billing transaction commits. The final update checks that the snapshot still matches the invoice.
+Approved corrections to historical financial records require a current preview and a reason.
+They record the owner, time and before/after state in the same transaction.
 
 Hiddify v14 soft deletes users and retains their records in backups. A successful operator removal
 now stores `(panel_id, user_uuid, removed_at)` in `end_user_removals` atomically with the local

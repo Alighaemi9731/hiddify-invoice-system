@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { TablePager } from "../../components/TablePager";
 import { Box, Card, Chip, IconButton, Link, Stack, Table, TableBody, TableCell, TableHead, TableRow, Tooltip, Typography } from "@mui/material";
 import { alpha, useTheme } from "@mui/material/styles";
 import ImageIcon from "@mui/icons-material/esm/Image";
@@ -46,10 +48,14 @@ function StatusSteps({ p }: { p: PortalPayment }) {
 }
 
 export default function PortalPayments() {
-  const { data = [], isLoading, isError, refetch } = useQuery({
-    queryKey: ["portal-payments"],
-    queryFn: portalPayments,
+  const [page, setPage] = useState(0);
+  const [rpp, setRpp] = useState(50);
+  const { data: result, isLoading, isError, refetch } = useQuery({
+    queryKey: ["portal-payments", page, rpp],
+    queryFn: ({ signal }) => portalPayments(page * rpp, rpp, signal),
   });
+
+  const data = result?.rows ?? [];
 
   return (
     <Box>
@@ -120,6 +126,8 @@ export default function PortalPayments() {
                 })}
               </TableBody>
             </Table>
+            <TablePager count={result?.total || 0} page={page} rpp={rpp} onPage={setPage}
+              onRpp={size => { setRpp(size); setPage(0); }} />
           </Card>
         )}
       </DataState>

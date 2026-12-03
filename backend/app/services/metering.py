@@ -563,16 +563,15 @@ async def bundle_extra_for_bundles(
         session, panel_id, [period_label], {m.user_uuid for m in rows}
     )
     events_for_label = events_by_label.get(period_label)
-    owner_of: dict[str, int] = {}
+    owner_of: dict[str, list[int]] = {}
     for i, b in enumerate(bundles):
         for uuid in b or set():
-            owner_of[uuid] = i
+            owner_of.setdefault(uuid, []).append(i)
     rows_by_bundle: list[list] = [[] for _ in bundles]
     for m in rows:
         if m.added_by_uuid is None:
             continue
-        bundle_idx = owner_of.get(m.added_by_uuid)
-        if bundle_idx is not None:
+        for bundle_idx in owner_of.get(m.added_by_uuid, []):
             rows_by_bundle[bundle_idx].append(m)
     return [
         _extra_from_rows(

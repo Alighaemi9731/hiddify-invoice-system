@@ -32,7 +32,6 @@ export default defineConfig({
           "assets/vendor-emotion-*.js",
           "assets/vendor-data-*.js",
           "assets/Stack-*.js",
-          "assets/Grow-*.js",
           "assets/List-*.js",
           "fonts/*.woff2",
           "favicon.svg",

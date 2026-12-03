@@ -15,7 +15,7 @@ import LanguageIcon from "@mui/icons-material/esm/Language";
 import SystemUpdateAltIcon from "@mui/icons-material/esm/SystemUpdateAlt";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  updateAccount, downloadBackup, sendBackupToTelegram, restoreBackup, setToken, wipeData,
+  api, updateAccount, downloadBackup, sendBackupToTelegram, restoreBackup, setToken, wipeData,
   getMe, totpSetup, totpEnable, totpDisable, setDomain, restartService,
   getInfo, updateSystem, getUpdateStatus, pingInfo,
   passkeyList, passkeyRegisterBegin, passkeyRegisterComplete, passkeyDelete,
@@ -98,18 +98,24 @@ export default function AccountBackup() {
     onError: (e) => show(errMsg(e), "error"),
   });
 
+  const backupStatus = useQuery({ queryKey: ["backup-status"], queryFn: () =>
+    api.get<{ local_built_at: string | null; offsite_delivered_at: string | null;
+      last_drill_at: string | null; encrypted_delivery_configured: boolean }>("/api/ops/backup/status").then(r => r.data) });
   const sendTg = useMutation({
     mutationFn: () => sendBackupToTelegram(),
     onSuccess: (r: any) => {
+      void backupStatus.refetch();
       const ok = r?.status === "ok" || r?.status === "sent";  // backend returns "sent"
-      show(ok ? "پشتیبان به تلگرام شما ارسال شد" : `وضعیت: ${r?.status}`, ok ? "success" : "info");
+      show(ok ? "پشتیبان به تلگرام شما ارسال شد" : r?.status === "passphrase_required"
+        ? "پشتیبان محلی ساخته شد. برای ارسال تلگرام، گذرواژهٔ پشتیبان را در تنظیمات تعیین کنید."
+        : "پشتیبان محلی ساخته شد. اتصال تلگرام مالک را بررسی کنید.", ok ? "success" : "info");
     },
     onError: (e) => show(errMsg(e), "error"),
   });
 
   const [restorePass, setRestorePass] = useState("");
   const restore = useMutation({
-    mutationFn: (f: File) => restoreBackup(f, restorePass || undefined),
+    mutationFn: (f: File[]) => restoreBackup(f, restorePass || undefined),
     onSuccess: (r: any) => show(`بازیابی: ${r.note || r.status}`, "success"),
     onError: (e) => show(errMsg(e), "error"),
   });
@@ -323,8 +329,17 @@ export default function AccountBackup() {
             <CloudDownloadIcon color="primary" />
             <Typography variant="h6">پشتیبان‌گیری</Typography>
           </Stack>
+          {backupStatus.data && <Stack spacing={0.5} sx={{ mb: 2 }}>
+            {[
+              ["ساخت محلی", backupStatus.data.local_built_at],
+              ["تحویل کامل تلگرام", backupStatus.data.offsite_delivered_at],
+              ["آخرین بازیابی آزمایشی", backupStatus.data.last_drill_at],
+            ].map(([label, at]) => <Typography key={label} variant="body2">{label} · {at ? new Date(at).toLocaleString("fa-IR", { timeZone: "Asia/Tehran" }) : "ثبت نشده"}</Typography>)}
+            {!backupStatus.data.encrypted_delivery_configured && <Alert severity="warning">برای فعال شدن ارسال تلگرام، گذرواژهٔ پشتیبان را در تنظیمات تعیین کنید.</Alert>}
+          </Stack>}
+
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            هر ۲ ساعت یک پشتیبان کامل (دیتابیس + تنظیمات) به‌صورت خودکار به تلگرام شما
+            طبق زمان‌بندی، پشتیبان کامل (دیتابیس و تنظیمات) ساخته و پس از تنظیم گذرواژه به تلگرام شما
             ارسال می‌شود. می‌توانید هم‌اکنون نیز پشتیبان بگیرید.
           </Typography>
           <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
@@ -356,11 +371,11 @@ export default function AccountBackup() {
             fullWidth sx={{ mb: 2 }}
             inputProps={{ dir: "ltr" }}
           />
-          <input ref={fileRef} type="file" accept=".zip" hidden
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) restore.mutate(f); e.currentTarget.value = ""; }} />
+          <input ref={fileRef} type="file" multiple hidden
+            onChange={(e) => { const files = Array.from(e.target.files || []); if (files.length) restore.mutate(files); e.currentTarget.value = ""; }} />
           <Button variant="contained" color="warning" startIcon={<RestoreIcon />}
             disabled={restore.isPending} onClick={() => fileRef.current?.click()}>
-            بارگذاری فایل و بازیابی
+            انتخاب آرشیو یا همهٔ قطعه‌های بازیابی
           </Button>
         </CardContent>
       </Card>

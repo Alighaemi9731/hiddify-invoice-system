@@ -8,19 +8,25 @@ from html import escape as _html_escape
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import FSInputFile
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import texts
 from app.bot.rtl import rtl
 from app.bot.telegram import build_bot
-from app.models import DeliveryLog, Invoice, Reseller
+from app.models import DeliveryLog, Invoice, Panel, Reseller
 from app.models.enums import (
     DeliveryKind,
     DeliveryStatus,
     InvoiceStatus,
 )
-from app.services import invoice_pdf, invoice_state, issuance, notifier, periods
+from app.services import (
+    invoice_pdf,
+    invoice_state,
+    issuance,
+    periods,
+    settings_service,
+)
 
 log = logging.getLogger("delivery")
 
@@ -126,9 +132,16 @@ async def _render_invoice_pdfs(
     return docs
 
 
+def _needs_delivery():
+    return or_(Invoice.sent_at.is_(None), and_(
+        Invoice.delivery_attempt_version == Invoice.content_version,
+        or_(Invoice.delivered_version.is_(None), Invoice.delivered_version != Invoice.content_version),
+    ))
+
+
 async def send_invoice_content(
     session: AsyncSession, bot: Bot, chat_id: int, inv: Invoice, reseller: Reseller,
-    *, text: str | None = None,
+    *, text: str | None = None, snapshot: tuple[list[dict], str, str] | None = None,
 ) -> list[int]:
     """Send the invoice content to `chat_id`: the payable text + per-node usage breakdown
     (HTML, so wallet/card are tap-to-copy), then a volume-only PDF for the reseller's own
@@ -141,7 +154,8 @@ async def send_invoice_content(
     # NOT a live recompute, so it matches the amount shown in the text even after panel changes.
     bd: dict | None = None
     try:
-        b = await invoice_pdf.invoice_node_breakdown(session, inv, reseller)
+        b = (invoice_pdf.grouped_breakdown(snapshot[0]) if snapshot is not None else
+             await invoice_pdf.invoice_node_breakdown(session, inv, reseller))
         bd = b if b and b.get("total_gb", 0) > 0 else None
     except Exception:  # noqa: BLE001
         bd = None
@@ -151,9 +165,15 @@ async def send_invoice_content(
     # whose first option settles ALL outstanding debt at once — so a customer with several invoices
     # doesn't pay just this one. A cold txid/photo sent outside that flow is ignored.
     sent_ids: list[int] = []
+    try:
+        docs = (await invoice_pdf.render_node_documents(inv, *snapshot) if snapshot is not None else
+                await _render_invoice_pdfs(session, inv, reseller))
+    except Exception:
+        log.warning("invoice PDF render failed for invoice %s", inv.id, exc_info=True)
+        docs = []
     msg = await bot.send_message(chat_id, rtl(full_text), parse_mode="HTML")
     sent_ids.append(msg.message_id)
-    for path, caption in await _render_invoice_pdfs(session, inv, reseller):
+    for path, caption in docs:
         try:
             doc = await bot.send_document(chat_id, FSInputFile(path), caption=caption)
             sent_ids.append(doc.message_id)
@@ -174,14 +194,15 @@ async def send_invoice(
 
 
 async def send_draft_invoice(
-    session: AsyncSession, invoice_id: int, *, bot: Bot | None = None
+    session: AsyncSession, invoice_id: int, *, bot: Bot | None = None, issued_only: bool = False,
 ) -> DeliveryLog | None:
     """Re-check status and first successful delivery under the shared lock."""
     from app.services.job_lock import session_lock
 
     async with session_lock(session, _DELIVERY_LOCK_BASE + invoice_id, wait=True):
         inv = await session.get(Invoice, invoice_id, populate_existing=True)
-        if inv is None or inv.status not in (InvoiceStatus.draft, *invoice_state.OWED) or inv.sent_at is not None:
+        allowed = invoice_state.OWED if issued_only else (InvoiceStatus.draft, *invoice_state.OWED)
+        if inv is None or inv.status not in allowed or inv.delivered_version == inv.content_version or (inv.sent_at is not None and inv.delivered_version is None and inv.content_version == 1):
             return None
         return await _send_invoice(session, invoice_id, bot=bot)
 
@@ -203,15 +224,22 @@ async def _send_invoice(
     if inv.status == InvoiceStatus.canceled:
         raise invoice_state.InvoiceStateError("فاکتور لغوشده قابل ارسال نیست.")
     first_issue = await issuance.issue_locked(session, inv)
+    if first_issue:
+        inv = await session.get(Invoice, invoice_id, populate_existing=True, with_for_update=True)
+        assert inv is not None
+    version = inv.content_version
     text = await build_invoice_text(session, inv, reseller)
 
     # Not registered with the bot → log unmatched, nothing to send.
     if reseller.bot_chat_id is None:
+        inv.delivery_attempt_version = version
         inv.telegram_delivery_status = "unmatched"
         inv.delivery_attempted_at = dt.datetime.now(dt.timezone.utc)
-        return await notifier.send_to_reseller(
-            session, reseller, text, kind=DeliveryKind.invoice, invoice_id=inv.id
-        )
+        log_row = DeliveryLog(reseller_id=reseller.id, invoice_id=inv.id, invoice_version=version,
+                              kind=DeliveryKind.invoice, status=DeliveryStatus.unmatched)
+        session.add(log_row)
+        await session.commit()
+        return log_row
 
     own_bot = False
     if bot is None:
@@ -227,6 +255,7 @@ async def _send_invoice(
             .where(
                 DeliveryLog.invoice_id == inv.id,
                 DeliveryLog.kind == DeliveryKind.invoice,
+                DeliveryLog.status == DeliveryStatus.sent,
             )
             .order_by(DeliveryLog.created_at.desc())
             .limit(1)
@@ -238,6 +267,13 @@ async def _send_invoice(
         elif prior.tg_message_id:
             prior_ids = [prior.tg_message_id]
 
+    panel = await session.get(Panel, inv.panel_id)
+    grouped = await invoice_pdf._grouped_invoice_lines(session, inv, reseller)
+    if not grouped:
+        grouped = [{"name": reseller.name, "is_own": True, "lines": []}]
+    snapshot = (grouped, panel.key if panel else "", await settings_service.get(session, "owner_name", "") or "")
+    await session.commit()
+
     status = DeliveryStatus.sent
     error: str | None = None
     sent_ids: list[int] = []
@@ -245,7 +281,7 @@ async def _send_invoice(
         if bot is None:
             raise RuntimeError("no telegram bot token configured")
         sent_ids = await send_invoice_content(
-            session, bot, reseller.bot_chat_id, inv, reseller, text=text
+            session, bot, reseller.bot_chat_id, inv, reseller, text=text, snapshot=snapshot
         )
     except TelegramForbiddenError:
         status, error = DeliveryStatus.blocked, "reseller blocked the bot"
@@ -259,31 +295,37 @@ async def _send_invoice(
         except Exception as exc2:  # noqa: BLE001
             status, error = DeliveryStatus.failed, str(exc2)[:500]
 
-    # New pieces are out → now it's safe to remove the previous delivery's messages.
-    if status == DeliveryStatus.sent and prior_ids and bot is not None:
-        for mid in prior_ids:
-            try:
-                await bot.delete_message(reseller.bot_chat_id, mid)
-            except Exception:  # noqa: BLE001 — old message may already be gone / too old
-                pass
-
+    current = await session.get(Invoice, invoice_id, populate_existing=True, with_for_update=True)
+    still_current = current is not None and current.content_version == version and current.status != InvoiceStatus.canceled
     dl = DeliveryLog(
-        reseller_id=reseller.id, invoice_id=inv.id, kind=DeliveryKind.invoice,
-        status=status, error=error, message_preview=text[:200],
+        reseller_id=reseller.id, invoice_id=current.id if current else None, invoice_version=version,
+        kind=DeliveryKind.invoice, status=status, error=error, message_preview=text[:200],
         tg_message_id=sent_ids[0] if sent_ids else None,
         tg_message_ids=",".join(str(i) for i in sent_ids) or None,
     )
     session.add(dl)
-
-    inv.telegram_delivery_status = status.value
-    inv.delivery_attempted_at = dt.datetime.now(dt.timezone.utc)
-    if status == DeliveryStatus.sent and inv.sent_at is None:
-        inv.sent_at = dt.datetime.now(dt.timezone.utc)
+    if still_current and current is not None:
+        now = dt.datetime.now(dt.timezone.utc)
+        current.delivery_attempt_version = version
+        current.telegram_delivery_status = status.value
+        current.delivery_attempted_at = now
+        if status == DeliveryStatus.sent:
+            current.sent_at = current.sent_at or now
+            current.delivered_version = version
+            current.latest_delivery_at = now
     await session.commit()
+
+    if bot is not None and status == DeliveryStatus.sent:
+        cleanup = prior_ids if still_current else sent_ids
+        for mid in cleanup:
+            try:
+                await bot.delete_message(reseller.bot_chat_id, mid)
+            except Exception:
+                pass
 
     # On first delivery, if the invoice includes abuse-metered extra, explain it to the
     # reseller and ping the owner. Best-effort; never blocks delivery.
-    if first_issue and status == DeliveryStatus.sent:
+    if first_issue and still_current and status == DeliveryStatus.sent:
         from app.services import metering
 
         await metering.notify_abuse_if_any(session, inv, reseller, bot=bot)
@@ -293,14 +335,14 @@ async def _send_invoice(
     return dl
 
 
-async def send_period(session: AsyncSession, period_label: str) -> dict:
+async def send_period(session: AsyncSession, period_label: str, *, issued_only: bool = False) -> dict:
     """Issue drafts and deliver all never-successfully-delivered invoices in the period."""
     invoices = (
         await session.execute(
             select(Invoice).where(
                 Invoice.period_label == period_label,
-                Invoice.status.in_((InvoiceStatus.draft, *invoice_state.OWED)),
-                Invoice.sent_at.is_(None)
+                Invoice.status.in_(invoice_state.OWED if issued_only else (InvoiceStatus.draft, *invoice_state.OWED)),
+                _needs_delivery()
             )
         )
     ).scalars().all()
@@ -311,7 +353,7 @@ async def send_period(session: AsyncSession, period_label: str) -> dict:
     counts = {"sent": 0, "failed": 0, "unmatched": 0, "blocked": 0, "skipped": 0}
     try:
         for inv in invoices:
-            dl = await send_draft_invoice(session, inv.id, bot=bot)
+            dl = await send_draft_invoice(session, inv.id, bot=bot, issued_only=issued_only)
             if dl is None:
                 counts["skipped"] += 1
             else:
@@ -326,7 +368,7 @@ async def retry_pending(session: AsyncSession, *, reseller_id: int | None = None
     """Bounded catch-up after registration or transient failure; never re-send a success."""
     now = dt.datetime.now(dt.timezone.utc)
     query = select(Invoice).join(Reseller, Invoice.reseller_id == Reseller.id).where(
-        Invoice.status.in_(invoice_state.OWED), Invoice.sent_at.is_(None),
+        Invoice.status.in_(invoice_state.OWED), _needs_delivery(),
         Reseller.bot_chat_id.is_not(None),
     )
     if reseller_id is not None:
@@ -346,7 +388,7 @@ async def retry_pending(session: AsyncSession, *, reseller_id: int | None = None
                 last = last.replace(tzinfo=dt.timezone.utc) if last.tzinfo is None else last
                 if now - last < dt.timedelta(hours=1):
                     continue
-            await send_draft_invoice(session, inv.id, bot=bot)
+            await send_draft_invoice(session, inv.id, bot=bot, issued_only=True)
             attempted += 1
             if attempted >= 20:
                 break

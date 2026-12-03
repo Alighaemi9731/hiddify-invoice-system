@@ -71,7 +71,7 @@ function inferFieldType(value: unknown): Field["type"] {
 }
 
 // Settings that are machine-managed, not user-editable — hidden from the panel entirely.
-const HIDDEN = new Set(["setup_done", "owner_chat_id", "toman_per_usdt_auto", "toman_per_usdt_auto_at", "ton_toman_auto", "avax_toman_auto", "last_backup_at", "scheduler_last_heartbeat", "error_digest_last_ts"]);
+const HIDDEN = new Set(["setup_done", "owner_chat_id", "toman_per_usdt_auto", "toman_per_usdt_auto_at", "ton_toman_auto", "avax_toman_auto", "last_backup_at", "last_backup_built_at", "last_backup_offsite_at", "last_backup_drill_at", "scheduler_last_heartbeat", "error_digest_last_ts"]);
 
 const SECTIONS: Section[] = [
   {

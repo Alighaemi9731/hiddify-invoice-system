@@ -1,6 +1,6 @@
 import { useEffect, useState, lazy, Suspense } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { Box, CircularProgress } from "@mui/material";
+import { Alert, Button, Box, CircularProgress } from "@mui/material";
 import { useAuth } from "./auth/AuthContext";
 import { getSetupStatus } from "./api/client";
 // Layout is lazy so the pre-login entry doesn't drag in its import graph — notably
@@ -31,7 +31,8 @@ const Tools = lazy(() => import("./pages/Tools"));
 import { ReactNode } from "react";
 
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { authed, loading } = useAuth();
+  const { authed, loading, unavailable, retry } = useAuth();
+  if (unavailable) return <Alert severity="warning" action={<Button onClick={retry}>تلاش مجدد</Button>}>بررسی نشست در حال حاضر ممکن نیست.</Alert>;
   if (loading)
     return (
       <Box sx={{ display: "grid", placeItems: "center", height: "100vh" }}>

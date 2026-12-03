@@ -1,3 +1,5 @@
+import { useToast } from "../../components/Toast";
+import InvoiceStatusChips from "../../components/InvoiceStatusChips";
 import { useState } from "react";
 import { Box, Button, Card, Chip, IconButton, Stack, Table, TableBody, TableCell, TableHead, TableRow, Tooltip, Typography } from "@mui/material";
 import PictureAsPdfIcon from "@mui/icons-material/esm/PictureAsPdf";
@@ -5,20 +7,10 @@ import PaymentsIcon from "@mui/icons-material/esm/Payments";
 import { useQuery } from "@tanstack/react-query";
 import { portalInvoices, openPortalInvoicePdf, PortalInvoice } from "../portalClient";
 import { DataState } from "../../components/DataState";
-import { fmtToman, fmtGb, fmtDate, INVOICE_STATUS_FA } from "../../format";
+import { fmtToman, fmtGb, fmtDate } from "../../format";
 import { EmptyState } from "../ui";
 import PayDialog from "../PayDialog";
 
-const STATUS_COLOR: Record<string, "default" | "info" | "success" | "warning" | "error"> = {
-  draft: "default",
-  financial_blocked: "error",
-  registration_blocked: "error",
-  sent: "info",
-  paid: "success",
-  overdue: "warning",
-  enforced: "error",
-  canceled: "default",
-};
 
 export default function PortalInvoices() {
   const { data = [], isLoading, isError, refetch } = useQuery({
@@ -26,11 +18,13 @@ export default function PortalInvoices() {
     queryFn: portalInvoices,
   });
   const [payInvoice, setPayInvoice] = useState<PortalInvoice | null>(null);
+  const { node: paymentFeedback, show: showPaymentFeedback } = useToast();
   const [payAll, setPayAll] = useState(false);
   const owedCount = data.filter((inv) => inv.owed).length;
 
   return (
     <Box>
+      {paymentFeedback}
       <Typography variant="h5" sx={{ mb: 0.4 }}>فاکتورها</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
         فاکتورهای صادرشدهٔ شما — فاکتورهای پرداخت‌نشده با نشانِ «بدهکار»
@@ -76,12 +70,7 @@ export default function PortalInvoices() {
                     <TableCell align="left" sx={{ fontWeight: 750, whiteSpace: "nowrap" }}>{fmtToman(inv.amount_toman)}</TableCell>
                     <TableCell>
                       <Stack direction="row" spacing={0.7} alignItems="center">
-                        <Chip
-                          size="small"
-                          label={INVOICE_STATUS_FA[inv.display_status || inv.status] || inv.status}
-                          color={STATUS_COLOR[inv.display_status || inv.status] || "default"}
-                          variant={(inv.display_status || inv.status) === "draft" || inv.status === "canceled" ? "outlined" : "filled"}
-                        />
+                        <InvoiceStatusChips invoice={inv} />
                         {inv.owed && <Chip size="small" color="error" variant="outlined" label="بدهکار" />}
                         {/* A deadline only moves the reminder/suspension clock — the invoice stays
                             payable, so this is information beside an ENABLED pay button. */}
@@ -121,8 +110,8 @@ export default function PortalInvoices() {
         )}
       </DataState>
 
-      <PayDialog invoice={payInvoice} onClose={() => setPayInvoice(null)} />
-      <PayDialog invoice={null} payAll={payAll} onClose={() => setPayAll(false)} />
+      {payInvoice && <PayDialog key={payInvoice.id} invoice={payInvoice} onClose={() => setPayInvoice(null)} onSuccess={showPaymentFeedback} />}
+      {payAll && <PayDialog key="all" invoice={null} payAll onClose={() => setPayAll(false)} onSuccess={showPaymentFeedback} />}
     </Box>
   );
 }

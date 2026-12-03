@@ -5,15 +5,16 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import Invoices from "../pages/Invoices";
-import { downloadCsv } from "../csv";
+import { downloadCsvBlob } from "../csv";
 import { makeTheme } from "../theme";
 import { server } from "./setup";
 
-vi.mock("../csv", () => ({ downloadCsv: vi.fn() }));
+vi.mock("../csv", () => ({ downloadCsvBlob: vi.fn() }));
 
 describe("invoice month ordering", () => {
   it("requests newest months first, keeps reseller scope in CSV, and allows manual sorting", async () => {
     const requests: URLSearchParams[] = [];
+    const exports: URLSearchParams[] = [];
     const invoice = { id: 1, number: "10000001", reseller_id: 42, reseller_name: "Ali", panel_key: "p",
       period_label: "2026-01", amount_toman: 1000, usage_gb: 1, status: "paid" };
     const older = { ...invoice, id: 2, number: "10000002", period_label: "2025-12", amount_toman: 9000 };
@@ -23,8 +24,12 @@ describe("invoice month ordering", () => {
         requests.push(new URL(request.url).searchParams);
         return HttpResponse.json([invoice, older], { headers: { "X-Total-Count": "2", "X-Total-Amount-Toman": "10000" } });
       }),
+      http.get("*/api/invoices/export.csv", ({ request }) => {
+        exports.push(new URL(request.url).searchParams);
+        return new HttpResponse("invoice,amount", { headers: { "Content-Type": "text/csv" } });
+      }),
       http.get("*/api/resellers", () => HttpResponse.json([{ id: 42, name: "Ali", panel_key: "p" }])),
-      http.get("*/api/rates", () => HttpResponse.json({ effective: 100000 })),
+      http.get("*/api/ops/rates", () => HttpResponse.json({ effective: 100000 })),
     );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     render(<ThemeProvider theme={makeTheme("light")}><QueryClientProvider client={client}>
@@ -44,9 +49,9 @@ describe("invoice month ordering", () => {
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows[0]).toHaveTextContent("2026-01");
     expect(rows[1]).toHaveTextContent("2025-12");
-    await user.click(screen.getByText("خروجی CSV"));
-    await waitFor(() => expect(downloadCsv).toHaveBeenCalledWith("invoices-r42.csv", expect.any(Array), expect.any(Array)));
-    const exported = requests.find((r) => r.get("limit") === "2000")!;
+    await user.click(screen.getByText("خروجی همهٔ نتایج"));
+    await waitFor(() => expect(downloadCsvBlob).toHaveBeenCalledWith("invoices.csv", expect.any(Blob)));
+    const exported = exports[0];
     expect(exported.get("reseller_id")).toBe("42");
     expect(exported.has("period")).toBe(false);
     expect(exported.get("sort")).toBe("period_label");
