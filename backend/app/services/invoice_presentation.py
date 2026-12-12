@@ -1,5 +1,5 @@
 """One familiar invoice status in the UI, without changing its collection clock."""
-from sqlalchemy import String, and_, case, cast, func, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 
 from app.models import EnforcementAction, Invoice, Reseller
 from app.models.enums import EnforcementActionType, EnforcementState, InvoiceStatus
@@ -48,6 +48,19 @@ def financial_expression():
     return case((Invoice.status == InvoiceStatus.sent, "issued"), else_=cast(Invoice.status, String))
 
 
+def list_status_expression():
+    """Split open invoices by whether any version reached Telegram."""
+    was_sent = or_(
+        Invoice.sent_at.is_not(None),
+        Invoice.latest_delivery_at.is_not(None),
+        func.coalesce(Invoice.delivered_version == Invoice.content_version, False),
+    )
+    return case(
+        (Invoice.status == InvoiceStatus.sent, case((was_sent, "sent"), else_="awaiting_delivery")),
+        else_=cast(Invoice.status, String),
+    )
+
+
 def delivery_expression():
     return case(
         (Invoice.status == InvoiceStatus.draft, "not_applicable"),
@@ -84,11 +97,14 @@ async def restriction_reasons(session, reseller_ids: list[int]) -> dict[int, str
     return {rid: reason for rid, reason in rows if reason}
 
 
-def financial_label(value: str | None) -> str:
-    return {"draft": "پیش‌نویس", "issued": "صادرشده", "overdue": "سررسید گذشته",
+def financial_label(value: str | None, *, was_sent: bool = False) -> str:
+    if value == "issued":
+        return "ارسال‌شده" if was_sent else "در انتظار ارسال"
+    return {"draft": "پیش‌نویس", "overdue": "سررسید گذشته",
             "paid": "پرداخت‌شده", "enforced": "مسدود", "canceled": "لغوشده"}.get(value or "", "")
 
 
-def delivery_label(value: str | None) -> str:
-    return {"delivered": "تحویل‌شده", "undelivered": "تحویل‌نشده", "unknown": "نسخهٔ تحویل نامشخص",
-            "not_applicable": "در انتظار صدور"}.get(value or "", "")
+def delivery_label(value: str | None, *, was_sent: bool = False) -> str:
+    if value == "undelivered":
+        return "ویرایش جدید ارسال نشده" if was_sent else "ارسال نشده"
+    return {"delivered": "ارسال‌شده", "unknown": "ارسال قبلی ثبت شده"}.get(value or "", "")

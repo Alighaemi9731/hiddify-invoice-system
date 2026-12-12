@@ -1,3 +1,5 @@
+import { downloadBlob } from "./download";
+
 /**
  * Shared client-side CSV export (extracted from the FinancialHistory page so every
  * page produces the same file shape). The leading UTF-8 BOM makes Excel open the
@@ -16,11 +18,4 @@ export function downloadCsv(
   downloadCsvBlob(filename, new Blob([csv], { type: "text/csv;charset=utf-8" }));
 }
 
-export function downloadCsvBlob(filename: string, data: Blob): void {
-  const url = URL.createObjectURL(data);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
+export const downloadCsvBlob = downloadBlob;

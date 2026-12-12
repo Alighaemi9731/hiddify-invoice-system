@@ -552,7 +552,7 @@ export default function Broadcast() {
                   </Typography>
                   {hvDelResult.purged > 0 && (
                     <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
-                      فاکتورهای صادرشده تغییر نکرده‌اند؛ برای اعمال روی این دوره، «صدور فاکتورهای دوره» را دوباره اجرا کنید.
+                      برای به‌روزرسانی مبلغ پیش‌نویس‌های این دوره، «ساخت پیش‌نویس‌ها» را دوباره اجرا کنید.
                     </Typography>
                   )}
                   {hvDelResult.rows.filter((x: HighVolumeDeleteRow) => !x.purged).length > 0 && (
@@ -619,7 +619,7 @@ export default function Broadcast() {
                     ⚠️ این عملیات برگشت‌ناپذیر است؛ کاربر روی پنل حذف می‌شود.
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    فاکتورهای صادرشده تغییر نمی‌کنند؛ برای اعمال روی این دوره، «صدور فاکتورهای دوره» را دوباره اجرا کنید.
+                    برای اعمال روی پیش‌نویس‌های این دوره، «ساخت پیش‌نویس‌ها» را دوباره اجرا کنید.
                   </Typography>
                   {!one && (
                     <FormControlLabel sx={{ mt: 1 }}

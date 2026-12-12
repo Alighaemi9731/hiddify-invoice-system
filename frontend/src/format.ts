@@ -62,8 +62,3 @@ export const PAYMENT_METHOD_FA: Record<string, string> = {
   manual: "دستی",
   screenshot: "رسید تصویری",
 };
-
-export const INVOICE_DELIVERY_FA: Record<string, string> = {
-  delivered: "تحویل‌شده", undelivered: "تحویل‌نشده", unknown: "نسخهٔ تحویل نامشخص",
-  not_applicable: "در انتظار صدور",
-};

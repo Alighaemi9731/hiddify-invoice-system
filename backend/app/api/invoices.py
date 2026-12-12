@@ -284,7 +284,9 @@ async def list_invoices(
     if isinstance(display_status, str):
         filters.append(display == display_status)
     if financial_status:
-        filters.append(invoice_presentation.financial_expression() == financial_status)
+        expression = (invoice_presentation.list_status_expression()
+                      if financial_status in {"sent", "awaiting_delivery"} else invoice_presentation.financial_expression())
+        filters.append(expression == financial_status)
     if message_delivery:
         filters.append(invoice_presentation.delivery_expression() == message_delivery)
     if isinstance(delivery_status, str) and delivery_status:
@@ -321,6 +323,7 @@ async def list_invoices(
     )
     col = {
         "status": display, "financial_status": invoice_presentation.financial_expression(),
+        "list_status": invoice_presentation.list_status_expression(),
     }.get(sort, _SORT_COLUMNS.get(sort, Invoice.period_start))
     # Deterministic tiebreaker: equal sort values must not shuffle rows across pages.
     query = (
@@ -350,11 +353,16 @@ async def export_invoices(
             financial_status=financial_status, message_delivery=message_delivery, q=q, sort=sort, order=order,
             limit=csv_export.PAGE_SIZE, offset=offset, session=reader)
 
+    def cells(r: InvoiceOut) -> list:
+        was_sent = r.last_delivered_at is not None or r.message_delivery == "delivered"
+        return [r.number, r.reseller_name, r.panel_key, r.period_label, r.usage_gb, r.amount_toman,
+                invoice_presentation.financial_label(r.financial_status, was_sent=was_sent),
+                invoice_presentation.delivery_label(r.message_delivery, was_sent=was_sent),
+                r.last_delivered_at, r.paid_at]
+
     return csv_export.stream(session, "invoices.csv",
         ["شماره", "نماینده", "پنل", "دوره", "مصرف", "مبلغ (تومان)", "وضعیت مالی", "تحویل پیام", "آخرین تحویل", "پرداخت"],
-        page, lambda r: [r.number, r.reseller_name, r.panel_key, r.period_label, r.usage_gb, r.amount_toman,
-                          invoice_presentation.financial_label(r.financial_status), invoice_presentation.delivery_label(r.message_delivery),
-                          r.last_delivered_at, r.paid_at])
+        page, cells)
 
 
 @router.get("/{invoice_id}", response_model=InvoiceDetail)

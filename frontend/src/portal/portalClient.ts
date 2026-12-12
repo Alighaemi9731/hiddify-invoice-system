@@ -2,6 +2,7 @@ import type { PortalInvoice, PortalPayment, PortalSummary, PortalSalesHistory, P
   PortalPaymentOptionsAll, PortalPaymentSubmission } from "../api/financialContracts";
 export type { PortalInvoice, PortalPayment, PortalSummary } from "../api/financialContracts";
 import { capacityRequest } from "../api/capacityRequest";
+import { downloadBlob } from "../download";
 import axios from "axios";
 import { portalQueryClient } from "../api/queryClient";
 
@@ -122,12 +123,9 @@ export const portalSalesByMonth = (months = 6) =>
 export const portalInvoices = () =>
   portalApi.get<PortalInvoice[]>("/api/portal/invoices").then((r) => r.data);
 
-// Fetch the PDF WITH the auth header (a plain link would 401), then open it in a new tab.
-export async function openPortalInvoicePdf(invoiceId: number) {
-  const res = await portalApi.get(`/api/portal/invoices/${invoiceId}/pdf`, { responseType: "blob" });
-  const url = URL.createObjectURL(res.data as Blob);
-  window.open(url, "_blank");
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+export async function downloadPortalInvoicePdf(invoiceId: number, number: string) {
+  const res = await portalApi.get<Blob>(`/api/portal/invoices/${invoiceId}/pdf`, { responseType: "blob" });
+  downloadBlob(`invoice-${number}.pdf`, res.data);
 }
 
 // ---- payments ----

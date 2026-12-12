@@ -1,7 +1,7 @@
 import { useState, useEffect, useDeferredValue } from "react";
 import {
   Autocomplete, Box, Button, Card, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
-  MenuItem, Select, Stack, Table, TableBody, TableCell, TableHead, TableRow,
+  FormControlLabel, MenuItem, Select, Stack, Table, TableBody, TableCell, TableHead, TableRow,
   TextField, Typography, Divider, TablePagination, useMediaQuery,
 } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
@@ -21,17 +21,18 @@ import PersonOffIcon from "@mui/icons-material/esm/PersonOff";
 import SearchIcon from "@mui/icons-material/esm/Search";
 import InputAdornment from "@mui/material/InputAdornment";
 import { DataState } from "../components/DataState";
-import InvoiceStatusChips from "../components/InvoiceStatusChips";
+import InvoiceStatusChips, { INVOICE_LIST_STATUS_FA, wasInvoiceSent } from "../components/InvoiceStatusChips";
 import InvoiceReversal from "../components/InvoiceReversal";
 import SegmentedTabs from "../components/SegmentedTabs";
 import TelegramLink, { telegramHref } from "../components/TelegramLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api, listInvoicesPaged, generateInvoices, sendInvoice, sendPeriod, markInvoicePaid,
-  editInvoice, getInvoice, openInvoicePdf, getZeroInvoices, deferInvoice,
+  editInvoice, getInvoice, downloadInvoicePdf, getZeroInvoices, deferInvoice,
   listResellers, bulkDeferInvoices, discardDrafts, recomputeInvoice, revertInvoiceToDraft,
   cancelInvoice,
 } from "../api/client";
+import type { InvoiceDetail, InvoiceOut } from "../api/financialContracts";
 import { useToast } from "../components/Toast";
 import { useDialogState } from "../hooks/useDialogState";
 import { useXsFullScreen } from "../responsive";
@@ -41,27 +42,28 @@ import { MONEY_KEYS } from "../queryKeys";
 import { currentPeriod } from "../components/StatCard";
 import PeriodPicker from "../components/PeriodPicker";
 import LiveRate from "../components/LiveRate";
-import { fmtToman, fmtGb, fmtNum, INVOICE_STATUS_FA, INVOICE_DELIVERY_FA } from "../format";
+import { fmtDate, fmtToman, fmtGb, fmtNum } from "../format";
 import { nestedCardBg } from "../theme";
 import RowActionsMenu, { RowActionIcons, RowAction } from "../components/RowActionsMenu";
 import { downloadCsvBlob } from "../csv";
 import { TableScrollArea, tablePageSx } from "../components/TablePage";
 import { NumberField } from "../components/NumberField";
 
-// Delivered-but-unpaid states money is collected against (mirrors the backend state machine).
 const OWED_STATES = ["sent", "overdue", "enforced"];
+const SORT_LABELS = {
+  period_label: "دوره", reseller_name: "نماینده", panel_key: "پنل",
+  usage_gb: "مصرف", amount_toman: "مبلغ", list_status: "وضعیت",
+};
 
 export default function Invoices() {
   const { node, show } = useToast();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
   const xsFull = useXsFullScreen();
-  const [deliveryFilter, setDeliveryFilter] = useState("");
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const [period, setPeriod] = useState(currentPeriod());
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
-  const detailDlg = useDialogState<any>();
+  const detailDlg = useDialogState<InvoiceDetail>();
   const editDlg = useDialogState<any>();
   const deferDlg = useDialogState<any>();
   const detail = detailDlg.data;
@@ -97,12 +99,12 @@ export default function Invoices() {
   const q = dq.trim();
   const listParams = (p: number) => ({
     ...(inResellerMode ? { reseller_id: resellerFilter!.id } : { period }),
-    financial_status: status || undefined, message_delivery: deliveryFilter || undefined,
+    financial_status: status || undefined,
     q: q || undefined,
     sort: key, order: dir, limit: rowsPerPage, offset: p * rowsPerPage,
   });
   const listKey = (p: number) =>
-    ["invoices", inResellerMode ? `r${resellerFilter!.id}` : period, status, deliveryFilter, q, key, dir, rowsPerPage, p];
+    ["invoices", inResellerMode ? `r${resellerFilter!.id}` : period, status, q, key, dir, rowsPerPage, p];
   const { data: pageData, isLoading, isError, error, refetch } = useQuery({
     queryKey: listKey(page),
     queryFn: ({ signal }) => listInvoicesPaged(listParams(page), signal),
@@ -110,6 +112,9 @@ export default function Invoices() {
   const data = pageData?.rows ?? [];
   const totalCount = pageData?.total ?? 0;
   const totalAmount = pageData?.totalAmount ?? 0;
+  useEffect(() => {
+    if (pageData && page > 0) setPage(Math.min(page, Math.max(0, Math.ceil(totalCount / rowsPerPage) - 1)));
+  }, [pageData, page, totalCount, rowsPerPage]);
   // Prefetch the adjacent page so «بعدی» renders instantly.
   const qcPrefetch = useQueryClient();
   useEffect(() => {
@@ -120,18 +125,18 @@ export default function Invoices() {
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageData]);
-  const { data: zero = [] } = useQuery({
+  const { data: zero = [], isLoading: zeroLoading, error: zeroError, refetch: refetchZero } = useQuery({
     queryKey: ["zero-invoices", period],
     queryFn: () => getZeroInvoices(period),
-    enabled: tab === 1,
+    enabled: tab === 1 && !inResellerMode,
   });
   // Row selection for bulk actions (extend deadline). Cleared whenever the data context changes
   // so a stale selection from another month/reseller can't leak into a bulk action.
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  useEffect(() => { setPage(0); setSelectedIds(new Set()); }, [period, status, deliveryFilter, q, tab, key, dir, resellerFilter]);
-  const paged = data;
-  const pageIds = paged.map((i: any) => i.id);
+  useEffect(() => { setPage(0); setSelectedIds(new Set()); }, [period, status, q, tab, key, dir, resellerFilter]);
+  const pageIds = data.map((i) => i.id);
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+  const somePageSelected = !allPageSelected && pageIds.some((id) => selectedIds.has(id));
   const toggleId = (id: number) => setSelectedIds((prev) => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
   });
@@ -142,22 +147,22 @@ export default function Invoices() {
     return n;
   });
   const mut = (fn: any, ok: any) =>
-    useToastMutation({ show, mutationFn: fn, success: ok, invalidate: ["invoices"] });
+    useToastMutation({ show, mutationFn: fn, success: ok, invalidate: ["invoices", "zero-invoices"] });
   // Money-changing mutations must also refresh Payments/Dashboard/Debts (a mark-paid/unpay
   // here flips state those views show) — the same dependent set Payments.tsx uses.
-  const moneyMut = (fn: any, ok: any) =>
-    useToastMutation({ show, mutationFn: fn, success: ok, invalidate: MONEY_KEYS });
+  const moneyMut = <TVariables = void,>(fn: (vars: TVariables) => Promise<any>, ok: any) =>
+    useToastMutation<any, TVariables>({ show, mutationFn: fn, success: ok, invalidate: MONEY_KEYS });
 
   const gen = mut(
     () => generateInvoices({ period }),
     (r: any) => {
-      const parts = [`${r.created} فاکتور جدید`];
+      const parts = [`${r.created} پیش‌نویس جدید`];
       if (r.updated) parts.push(`${r.updated} پیش‌نویس بازمحاسبه‌شده`);
-      if (r.skipped_existing) parts.push(`${r.skipped_existing} فاکتور ارسال/پرداخت‌شده بدون تغییر`);
+      if (r.skipped_existing) parts.push(`${r.skipped_existing} فاکتور ثبت‌شده بدون تغییر`);
       if (r.reconciled_zero) parts.push(`${r.reconciled_zero} پیش‌نویسِ صفرشده حذف شد`);
       let msg = `${parts.join(" • ")} (${fmtToman(r.total_amount_toman)})`;
       if (r.skipped_panels?.length) {
-        msg += ` — ⚠️ برای ${r.skipped_panels.length} پنل به‌دلیل ناموفق‌بودن همگام‌سازی فاکتوری صادر نشد: ${r.skipped_panels.join("، ")}`;
+        msg += ` — ⚠️ برای ${r.skipped_panels.length} پنل به‌دلیل ناموفق‌بودن همگام‌سازی پیش‌نویسی ساخته نشد: ${r.skipped_panels.join("، ")}`;
       }
       return msg;
     },
@@ -166,7 +171,15 @@ export default function Invoices() {
     () => discardDrafts(period),
     (r: any) => (r.discarded ? `${r.discarded} پیش‌نویس حذف شد` : "پیش‌نویسی برای حذف وجود نداشت"),
   );
-  const sendAll = moneyMut(() => sendPeriod(period), (r: any) => [`نتیجهٔ ارسال: ${r.sent} موفق، ${r.unmatched || 0} بدون اتصال به ربات، ${r.failed || 0} ناموفق`, r.unmatched || r.failed ? "warning" : "success"]);
+  const sendAll = moneyMut(() => sendPeriod(period), (r: any) => {
+    if (!r.total) return "فاکتوری در صف ارسال این دوره نیست";
+    const parts = [`${fmtNum(r.sent)} ارسال‌شده`];
+    if (r.unmatched) parts.push(`${fmtNum(r.unmatched)} بدون اتصال به ربات`);
+    if (r.blocked) parts.push(`${fmtNum(r.blocked)} با ربات مسدودشده`);
+    if (r.failed) parts.push(`${fmtNum(r.failed)} خطای ارسال`);
+    if (r.skipped) parts.push(`${fmtNum(r.skipped)} ردشده`);
+    return [parts.join("، "), r.unmatched || r.blocked || r.failed ? "warning" : "success"];
+  });
   const deliveryMessage = (r: any): string | [string, "warning"] => {
     if (r.delivery_status === "sent") return "فاکتور ارسال شد";
     if (r.delivery_status === "unmatched") return ["ارسال نشد؛ نماینده هنوز ربات را ثبت نکرده است", "warning"];
@@ -216,7 +229,7 @@ export default function Invoices() {
       return Array.isArray(outcome) ? ["ویرایش ذخیره شد. " + outcome[0], outcome[1]] : "ویرایش ذخیره و فاکتور ارسال شد";
     },
     onSuccess: () => editDlg.close(),
-    invalidate: ["invoices"],
+    invalidate: MONEY_KEYS,
   });
 
   const exportCsv = useToastMutation({
@@ -226,53 +239,69 @@ export default function Invoices() {
     success: "خروجی فاکتورها آماده شد",
   });
 
-  const openDetail = async (id: number) => detailDlg.openWith(await getInvoice(id));
+  const openDetail = useToastMutation({ show, mutationFn: getInvoice, onSuccess: detailDlg.openWith });
+  const downloadPdf = useToastMutation({
+    show,
+    mutationFn: (i: Pick<InvoiceOut, "id" | "number">) => downloadInvoicePdf(i.id, i.number),
+  });
 
   // The per-row operations as a single RowAction[] — one source of truth rendered as an icon
   // row on desktop (RowActionIcons) and as 1–2 labeled buttons + a ⋮ menu on mobile
-  // (RowActionsMenu). `primary` marks the touch-first buttons: «جزئیات» plus the one contextual
-  // money action (ثبت پرداخت for owed, ارسال for a draft).
-  const actionsFor = (i: any): RowAction[] => {
+  // (RowActionsMenu).
+  const actionsFor = (i: InvoiceOut): RowAction[] => {
     const owed = OWED_STATES.includes(i.status);
+    const sent = wasInvoiceSent(i);
+    const canEdit = i.status === "draft" || owed;
     const acts: RowAction[] = [
-      { key: "detail", label: "جزئیات", icon: <VisibilityIcon fontSize="small" />, onClick: () => openDetail(i.id), primary: true },
+      { key: "detail", label: "جزئیات", icon: <VisibilityIcon fontSize="small" />, disabled: openDetail.isPending, onClick: () => openDetail.mutate(i.id), primary: true },
     ];
-    if (owed) acts.push({ key: "pay", label: "ثبت پرداخت", color: "success", icon: <CheckCircleIcon fontSize="small" />, onClick: () => pay.mutate(i.id), primary: (i.financial_status || i.display_status || i.status) !== "draft" });
-    if ((i.financial_status || i.display_status || i.status) === "draft") acts.push({ key: "send", label: "ارسال", color: "primary", icon: <SendIcon fontSize="small" />, onClick: () => sendOne.mutate(i.id), primary: true });
-    if (i.status !== "paid" && i.status !== "canceled")
+    if (owed) acts.push({ key: "pay", label: "ثبت پرداخت", color: "success", icon: <CheckCircleIcon fontSize="small" />, disabled: pay.isPending, onClick: () => pay.mutate(i.id), primary: sent });
+    if (i.status !== "canceled")
+      acts.push({ key: "send", label: sent ? "ارسال مجدد" : "ارسال", color: "primary", icon: <SendIcon fontSize="small" />, disabled: sendOne.isPending, onClick: () => sendOne.mutate(i.id), primary: !sent && canEdit });
+    if (canEdit)
       acts.push({ key: "edit", label: "ویرایش", icon: <EditIcon fontSize="small" />, onClick: () => editDlg.openWith({ ...i }) });
     if (i.status !== "paid")
       acts.push({ key: "recompute", label: "بازمحاسبه", tooltip: "بازمحاسبه از روی پنل (همگام‌سازی + به‌روزرسانی اعداد)", icon: <AutorenewIcon fontSize="small" />, disabled: recompute.isPending, onClick: () => confirm("پنل همگام‌سازی و اعداد این فاکتور از روی دادهٔ فعلی پنل به‌روز شود؟") && recompute.mutate(i.id) });
-    acts.push({ key: "pdf", label: "PDF", icon: <PictureAsPdfIcon fontSize="small" />, onClick: () => openInvoicePdf(i.id).catch(() => show("خطا در دریافت PDF", "error")) });
-    if ((i.financial_status || i.display_status || i.status) !== "draft" && i.status !== "canceled") acts.push({ key: "send", label: i.sent_at ? "ارسال مجدد" : "ارسال", icon: <SendIcon fontSize="small" />, onClick: () => sendOne.mutate(i.id) });
+    acts.push({ key: "pdf", label: "دانلود PDF", icon: <PictureAsPdfIcon fontSize="small" />, disabled: downloadPdf.isPending, onClick: () => downloadPdf.mutate(i) });
     if (i.status !== "draft" && i.status !== "paid")
       acts.push({ key: "todraft", label: "بازگردانی به پیش‌نویس", tooltip: "بازگردانی به پیش‌نویس (برای آزمایش/اصلاح؛ از تاریخچهٔ مالی هم حذف می‌شود)", color: "warning", icon: <RestartAltIcon fontSize="small" />, disabled: toDraft.isPending, onClick: () => confirm("این فاکتور به «پیش‌نویس» بازگردانده شود؟ (وضعیت ارسال پاک و از تاریخچهٔ مالی حذف می‌شود)") && toDraft.mutate(i.id) });
     if (i.status === "paid")
       acts.push({ key: "unpay", label: "لغو پرداخت", color: "warning", icon: <UndoIcon fontSize="small" />, onClick: () => setReversalId(i.id) });
-    // Only for a delivered, unpaid invoice: a draft is thrown away with «حذف پیش‌نویس‌ها»
-    // (canceling one would put a never-delivered invoice into the financial ledger).
+    // Void recorded debt and keep its entry in financial history.
     if (owed)
       acts.push({
-        key: "cancel", label: "لغو فاکتور", color: "error", icon: <DoDisturbIcon fontSize="small" />,
+        key: "cancel", label: "لغو بدهی فاکتور", color: "error", icon: <DoDisturbIcon fontSize="small" />,
         tooltip: "باطل‌کردن فاکتور: دیگر بدهی نیست و قابل پرداخت نیست، ولی در تاریخچهٔ مالی به‌عنوان «لغو» می‌ماند. اگر تنها بدهی این نماینده باشد، مسدودی‌اش هم برداشته می‌شود.",
         disabled: cancel.isPending,
-        onClick: () => confirm(`فاکتور دورهٔ ${i.period_label} برای «${i.reseller_name}» باطل شود؟ مبلغ آن دیگر بدهی حساب نمی‌شود.`) && cancel.mutate(i.id),
+        onClick: () => confirm(`فاکتور دورهٔ ${i.period_label} برای «${i.reseller_name}» لغو شود؟ بدهی آن حذف می‌شود و سابقهٔ فاکتور در تاریخچهٔ مالی می‌ماند.`) && cancel.mutate(i.id),
       });
     if (owed)
       acts.push({ key: "defer", label: i.deferred_until ? `مهلت تا ${i.deferred_until}` : "مهلت پرداخت", color: i.deferred_until ? "info" : undefined, icon: <ScheduleIcon fontSize="small" />, onClick: () => deferDlg.openWith({ id: i.id, deferred_until: i.deferred_until || "", defer_note: i.defer_note || "", name: i.reseller_name }) });
     return acts;
   };
+  const showInvoices = inResellerMode || tab === 0;
+  const emptyMessage = q || status ? "فاکتوری با این جستجو یا فیلتر پیدا نشد"
+    : inResellerMode ? "این نماینده فاکتوری ندارد"
+      : "برای این دوره فاکتوری وجود ندارد. برای شروع، پیش‌نویس‌های دوره را بسازید.";
 
   return (
     <Box sx={tablePageSx}>
       {reversalId !== null && <InvoiceReversal key={reversalId} id={reversalId} close={() => setReversalId(null)} />}
-      {isMobile && <Button aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>فیلترها و عملیات دوره</Button>}
-      <Stack direction={{ xs: "column", md: "row" }} spacing={2} useFlexGap flexWrap={{ md: "wrap" }}
-        sx={{ mb: 2, display: isMobile && !filtersOpen ? "none" : "flex" }} alignItems="center">
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} useFlexGap flexWrap="wrap"
+        sx={{ mb: 1.5 }} alignItems={{ xs: "stretch", sm: "center" }}>
+        {showInvoices && <TextField
+          size="small"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="جستجو: نام نماینده یا شماره فاکتور"
+          inputProps={{ "aria-label": "جستجوی فاکتور" }}
+          sx={{ flex: { sm: "1 1 270px", md: "0 1 280px" }, minWidth: 0 }}
+          InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }}
+        />}
         {!inResellerMode && <PeriodPicker value={period} onChange={setPeriod} />}
         <Autocomplete
           size="small"
-          sx={{ minWidth: { xs: "100%", md: 240 } }}
+          sx={{ flex: { sm: "1 1 230px", md: "0 1 250px" }, minWidth: 0 }}
           options={rOptions.data || []}
           // Search is server-side (with relevance ordering); don't let MUI re-filter the
           // fetched options client-side (it would hide server matches whose label doesn't
@@ -289,55 +318,47 @@ export default function Invoices() {
           loading={rOptions.isFetching}
           noOptionsText={rInput.trim() ? "نماینده‌ای یافت نشد" : "نام نماینده را وارد کنید"}
           renderInput={(params) => (
-            <TextField {...params} placeholder="فاکتورهای یک نماینده (همهٔ ماه‌ها)" />
+            <TextField {...params} inputProps={{ ...params.inputProps, "aria-label": "فاکتورهای یک نماینده در همهٔ ماه‌ها" }}
+              placeholder="فاکتورهای یک نماینده (همهٔ ماه‌ها)" />
           )}
         />
-        <Select
+        {showInvoices && <Select
           size="small"
           value={status}
-          inputProps={{ "aria-label": "وضعیت مالی" }}
+          inputProps={{ "aria-label": "وضعیت فاکتور" }}
           displayEmpty
           onChange={(e) => setStatus(e.target.value)}
-          renderValue={(v) => v ? INVOICE_STATUS_FA[v] : "همهٔ وضعیت‌ها"}
+          renderValue={(v) => v ? INVOICE_LIST_STATUS_FA[v as keyof typeof INVOICE_LIST_STATUS_FA] : "همهٔ وضعیت‌ها"}
           sx={{ minWidth: 148, "& .MuiSelect-select": { py: "7px !important" } }}
         >
           <MenuItem value="">همهٔ وضعیت‌ها</MenuItem>
-          {Object.entries(INVOICE_STATUS_FA).filter(([k]) => !["sent", "registration_blocked", "financial_blocked"].includes(k)).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
-        </Select>
-        <Select size="small" value={deliveryFilter} displayEmpty onChange={e => setDeliveryFilter(e.target.value)}
-          inputProps={{ "aria-label": "تحویل پیام" }}>
-          <MenuItem value="">همهٔ وضعیت‌های تحویل</MenuItem>
-          {Object.entries(INVOICE_DELIVERY_FA).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
-        </Select>
-        <Button size="small" variant="outlined" startIcon={<DownloadIcon />}
-          onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending || data.length === 0}>
-          خروجی همهٔ نتایج
-        </Button>
-        <Box sx={{ flexGrow: 1 }} />
-        <LiveRate />
-        {!inResellerMode && <>
+          {Object.entries(INVOICE_LIST_STATUS_FA).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
+        </Select>}
+      </Stack>
+
+      <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mb: 1.5 }}>
+        {!inResellerMode && <Stack role="group" aria-label="عملیات دوره" direction="row" spacing={1} useFlexGap
+          flexWrap="wrap" sx={{ width: { xs: "100%", sm: "auto" }, "& > button": { flexGrow: { xs: 1, sm: 0 } } }}>
           <Button variant="outlined" onClick={() => {
-            // Guard against billing an incomplete month: the normal action is to issue the
-            // PREVIOUS (completed) month. Generating the current/future month would invoice only
-            // the services created so far — confirm before proceeding.
             if (period >= currentPeriod() && !confirm(
-              `دورهٔ ${period} هنوز به پایان نرسیده است؛ فاکتورِ این دوره ناقص خواهد بود (فقط سرویس‌های ثبت‌شده تا امروز محاسبه می‌شود). توصیه می‌شود دورهٔ ماه گذشته را صادر کنید. ادامه می‌دهید؟`
+              `دورهٔ ${period} هنوز تمام نشده است. پیش‌نویس‌ها فقط سرویس‌های ثبت‌شده تا امروز را حساب می‌کنند. ادامه می‌دهید؟`
             )) return;
             gen.mutate();
-          }} disabled={isError || isLoading || gen.isPending}>صدور فاکتورهای دوره</Button>
+          }} disabled={isError || isLoading || gen.isPending}>ساخت پیش‌نویس‌ها</Button>
           <Button variant="outlined" color="warning" onClick={() => {
-            if (confirm(`همهٔ پیش‌نویس‌های دورهٔ ${period} حذف شوند؟ (فقط پیش‌نویس‌های قطعی‌نشده حذف می‌شوند؛ فاکتورهای دارای بدهی حفظ می‌شوند)`)) discard.mutate();
+            if (confirm(`همهٔ پیش‌نویس‌های دورهٔ ${period} حذف شوند؟`)) discard.mutate();
           }} disabled={isError || isLoading || discard.isPending}>حذف پیش‌نویس‌ها</Button>
           <Button variant="contained" startIcon={<SendIcon />} disabled={isError || isLoading || sendAll.isPending}
             onClick={() => {
-              if (confirm(`فاکتورهای پیش‌نویسِ دورهٔ ${period} برای همهٔ نماینده‌ها ارسال شوند؟ این عمل به همهٔ نماینده‌ها پیام می‌فرستد و قابلِ بازگشت نیست.`))
+              if (confirm(`فاکتورهای آمادهٔ ارسال در دورهٔ ${period} به تلگرام فرستاده شوند؟ مهلت پرداخت پیش‌نویس‌ها با این عملیات شروع می‌شود، حتی اگر پیام نرسد.`))
                 sendAll.mutate();
-            }}>ارسال همهٔ پیش‌نویس‌ها</Button>
-        </>}
+            }}>ارسال فاکتورهای دوره</Button>
+        </Stack>}
+        <Box sx={{ flexGrow: 1 }} />
+        <LiveRate />
       </Stack>
 
-      <Stack direction={{ xs: "column", md: "row" }} spacing={2} useFlexGap flexWrap={{ md: "wrap" }}
-        sx={{ mb: 2 }} alignItems={{ md: "center" }}>
+      <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 1.5 }} alignItems="center">
         {inResellerMode ? (
           <Chip
             color="primary"
@@ -355,24 +376,14 @@ export default function Invoices() {
             ]}
           />
         )}
-        <Box sx={{ flexGrow: 1 }} />
-        {(inResellerMode || tab === 0) && (
-          <TextField
-            size="small"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="جستجو: نام نماینده یا شماره فاکتور"
-            sx={{ minWidth: { xs: "100%", md: 280 } }}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>
-              ),
-            }}
-          />
-        )}
+        {showInvoices && <Button size="small" variant="outlined" startIcon={<DownloadIcon />}
+          onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending || totalCount === 0} sx={{ marginInlineStart: { sm: "auto" } }}>
+          خروجی همهٔ نتایج
+        </Button>}
       </Stack>
 
-      {(!inResellerMode && tab === 1) ? (
+      {!showInvoices ? (
+        <DataState isLoading={zeroLoading} isError={Boolean(zeroError)} error={zeroError} onRetry={() => refetchZero()}>
         <Card sx={tablePageSx}>
           <Typography variant="body2" color="text.secondary" sx={{ p: 2, pb: 0 }}>
             {fmtNum(zero.length)} نماینده در دورهٔ {period} هیچ فروشی نداشته‌اند.
@@ -406,10 +417,39 @@ export default function Invoices() {
           </Table>
           </TableScrollArea>
         </Card>
+        </DataState>
       ) : (
       <DataState isLoading={isLoading} isError={isError} error={error} onRetry={() => refetch()}>
-      {selectedIds.size > 0 ? (
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+      <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mb: 1 }}>
+        <Typography variant="body2" color="text.secondary">
+          {fmtNum(totalCount)} فاکتور — مجموع: {fmtToman(totalAmount)}
+        </Typography>
+        <Box component="details" sx={{ typography: "body2", "& summary": { cursor: "pointer", color: "primary.main" } }}>
+          <summary>معنی وضعیت‌ها</summary>
+          <Typography variant="body2" color="text.secondary">
+            پیش‌نویس هنوز بدهی ایجاد نکرده است. با زدن «ارسال»، مهلت پرداخت شروع می‌شود.
+            «در انتظار ارسال» یعنی بدهی ثبت شده و پیام تلگرام هنوز نرسیده است.
+            «لغوشده» یعنی بدهی حذف شده و سابقهٔ فاکتور در تاریخچهٔ مالی ثبت است.
+          </Typography>
+        </Box>
+      </Stack>
+      {isMobile && pageIds.length > 0 && (
+        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mb: 0.5 }}>
+          <Select size="small" inputProps={{ "aria-label": "مرتب‌سازی فاکتورها" }} value={key}
+            renderValue={(value) => `مرتب‌سازی: ${SORT_LABELS[value as keyof typeof SORT_LABELS]}`}
+            onChange={(e) => setSortState({ key: e.target.value, dir: e.target.value === "period_label" ? "desc" : "asc" })}
+            sx={{ flex: "1 1 175px", minWidth: 0 }}>
+            {Object.entries(SORT_LABELS).map(([field, label]) => <MenuItem key={field} value={field}>{label}</MenuItem>)}
+          </Select>
+          <Button size="small" variant="outlined" onClick={() => toggle(key)} aria-label={`ترتیب ${dir === "asc" ? "صعودی" : "نزولی"}، تغییر ترتیب`}>
+            {dir === "asc" ? "صعودی" : "نزولی"}
+          </Button>
+          <FormControlLabel sx={{ m: 0, width: { xs: "100%", sm: "auto" } }} label="انتخاب همهٔ فاکتورهای صفحه"
+            control={<Checkbox size="small" checked={allPageSelected} indeterminate={somePageSelected} onChange={toggleAllPage} />} />
+        </Stack>
+      )}
+      {selectedIds.size > 0 && (
+        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mb: 1 }}>
           <Chip color="primary" label={`${fmtNum(selectedIds.size)} فاکتور انتخاب شد`}
             onDelete={() => setSelectedIds(new Set())} />
           <Button size="small" variant="contained" startIcon={<ScheduleIcon fontSize="small" />}
@@ -417,10 +457,6 @@ export default function Invoices() {
             تمدید مهلت گروهی
           </Button>
         </Stack>
-      ) : (
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-          {fmtNum(totalCount)} فاکتور — مجموع: {fmtToman(totalAmount)}
-        </Typography>
       )}
 
       <Card sx={tablePageSx}>
@@ -431,7 +467,7 @@ export default function Invoices() {
             <TableRow>
               <TableCell padding="checkbox">
                 <Checkbox size="small" inputProps={{ "aria-label": "انتخاب همهٔ فاکتورهای صفحه" }} checked={allPageSelected}
-                  indeterminate={!allPageSelected && pageIds.some((id) => selectedIds.has(id))}
+                  indeterminate={somePageSelected}
                   onChange={toggleAllPage} />
               </TableCell>
               <TableCell>شماره</TableCell>
@@ -441,12 +477,12 @@ export default function Invoices() {
               {inResellerMode && <SortTh id="period_label" label="دوره" sortKey={key} dir={dir} onSort={toggle} />}
               <SortTh id="usage_gb" label="مصرف" sortKey={key} dir={dir} onSort={toggle} />
               <SortTh id="amount_toman" label="مبلغ (تومان)" sortKey={key} dir={dir} onSort={toggle} />
-              <SortTh id="financial_status" label="وضعیت مالی" sortKey={key} dir={dir} onSort={toggle} />
+              <SortTh id="list_status" label="وضعیت" sortKey={key} dir={dir} onSort={toggle} />
               <TableCell align="left">عملیات</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
-            {paged.map((i: any) => (
+            {data.map((i) => (
               <TableRow key={i.id} hover selected={selectedIds.has(i.id)}>
                 <TableCell padding="checkbox">
                   <Checkbox size="small" inputProps={{ "aria-label": `انتخاب فاکتور ${i.number}` }} checked={selectedIds.has(i.id)} onChange={() => toggleId(i.id)} />
@@ -462,34 +498,34 @@ export default function Invoices() {
                 <TableCell align="left" sx={{ whiteSpace: "nowrap" }}><RowActionIcons actions={actionsFor(i)} /></TableCell>
               </TableRow>
             ))}
-            {data.length === 0 && <TableRow><TableCell colSpan={inResellerMode ? 10 : 9} align="center" sx={{ py: 4, color: "text.secondary" }}>{q ? "نتیجه‌ای برای این جستجو یافت نشد" : inResellerMode ? "این نماینده هیچ فاکتوری ندارد" : "برای این دوره فاکتوری وجود ندارد — «صدور فاکتورهای دوره» را انتخاب کنید"}</TableCell></TableRow>}
+            {data.length === 0 && <TableRow><TableCell colSpan={inResellerMode ? 10 : 9} align="center" sx={{ py: 4, color: "text.secondary" }}>{emptyMessage}</TableCell></TableRow>}
           </TableBody>
         </Table>
         </TableScrollArea>
         ) : (
         // Mobile: the same rows/actions as the table, stacked as cards (resellers pattern).
         <Stack spacing={1.2} sx={{ p: 1.5 }}>
-          {paged.map((i: any) => (
-            <Box key={i.id} sx={{
-              p: 1.5, borderRadius: 3, border: "1px solid", borderColor: "divider",
+          {data.map((i) => (
+            <Box component="article" aria-label={`فاکتور ${i.number}`} key={i.id} sx={{
+              p: 1.5, borderRadius: 3, border: "1px solid", borderColor: selectedIds.has(i.id) ? "primary.main" : "divider",
               bgcolor: nestedCardBg,
             }}>
-              <Stack direction="row" alignItems="flex-start" justifyContent="space-between" spacing={1}>
-                <Checkbox size="small" inputProps={{ "aria-label": `انتخاب فاکتور ${i.number}` }} checked={selectedIds.has(i.id)} onChange={() => toggleId(i.id)} />
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography variant="body2" sx={{ fontWeight: 750 }} noWrap>{i.reseller_name}</Typography>
+              <Stack direction="row" alignItems="flex-start" justifyContent="space-between" spacing={0.75} useFlexGap>
+                <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+                  <Typography variant="body2" sx={{ fontWeight: 750 }}>{i.reseller_name}</Typography>
                   <Typography variant="caption" color="text.secondary" dir="ltr" sx={{ fontFamily: "monospace" }}>
                     {i.number}
                   </Typography>
                 </Box>
-                <InvoiceStatusChips invoice={i} />
+                <Checkbox size="small" inputProps={{ "aria-label": `انتخاب فاکتور ${i.number}` }} checked={selectedIds.has(i.id)} onChange={() => toggleId(i.id)} />
               </Stack>
+              <InvoiceStatusChips invoice={i} />
               <Stack direction="row" spacing={0.8} flexWrap="wrap" useFlexGap alignItems="center" sx={{ mt: 1 }}>
                 <Chip size="small" variant="outlined" label={i.panel_key} />
                 <Chip size="small" variant="outlined" label={`دورهٔ ${i.period_label}`} />
                 <TelegramLink username={i.reseller_username} chatId={i.reseller_chat_id} />
               </Stack>
-              <Box sx={{ mt: 1.2, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1 }}>
+              <Box sx={{ mt: 1.2, display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1, overflowWrap: "anywhere" }}>
                 <Box>
                   <Typography variant="caption" color="text.secondary">مصرف</Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>{fmtGb(i.usage_gb)}</Typography>
@@ -500,18 +536,18 @@ export default function Invoices() {
                 </Box>
               </Box>
               <Box sx={{ mt: 1.2, pt: 1, borderTop: 1, borderColor: "divider" }}>
-                <RowActionsMenu actions={actionsFor(i)} />
+                <RowActionsMenu actions={actionsFor(i)} moreLabel="بیشتر" />
               </Box>
             </Box>
           ))}
           {data.length === 0 && (
             <Typography align="center" color="text.secondary" variant="body2" sx={{ py: 5 }}>
-              {q ? "نتیجه‌ای برای این جستجو یافت نشد" : "برای این دوره فاکتوری وجود ندارد — «صدور فاکتورهای دوره» را انتخاب کنید"}
+              {emptyMessage}
             </Typography>
           )}
         </Stack>
         )}
-        {totalCount > rowsPerPage && (
+        {totalCount > 25 && page * rowsPerPage < totalCount && (
           <TablePagination
             component="div" count={totalCount} page={page}
             onPageChange={(_, p) => setPage(p)}
@@ -540,10 +576,12 @@ export default function Invoices() {
               </Typography>
             </Stack>
           </DialogContent>
-          <DialogActions>
+          <DialogActions sx={{ flexWrap: "wrap" }}>
             <Button onClick={editDlg.close}>انصراف</Button>
             <Button onClick={() => saveEdit.mutate(false)} disabled={saveEdit.isPending}>ذخیره</Button>
-            <Button variant="contained" onClick={() => saveEdit.mutate(true)} disabled={saveEdit.isPending}>ذخیره و ارسال مجدد</Button>
+            <Button variant="contained" onClick={() => saveEdit.mutate(true)} disabled={saveEdit.isPending}>
+              {wasInvoiceSent(editRow) ? "ذخیره و ارسال مجدد" : "ذخیره و ارسال"}
+            </Button>
           </DialogActions>
         </>)}
       </Dialog>
@@ -567,8 +605,8 @@ export default function Invoices() {
                 onChange={(e) => deferDlg.setData({ ...deferRow, defer_note: e.target.value })} />
             </Stack>
           </DialogContent>
-          <DialogActions>
-            <Button color="error" onClick={() => saveDefer.mutate("")}>حذف مهلت</Button>
+          <DialogActions sx={{ flexWrap: "wrap" }}>
+            <Button color="error" disabled={saveDefer.isPending} onClick={() => saveDefer.mutate("")}>حذف مهلت</Button>
             <Button onClick={deferDlg.close}>انصراف</Button>
             <Button variant="contained" onClick={() => saveDefer.mutate(deferRow.deferred_until)} disabled={saveDefer.isPending || !deferRow.deferred_until}>ثبت مهلت</Button>
           </DialogActions>
@@ -580,7 +618,15 @@ export default function Invoices() {
         {detail && (<>
           <DialogTitle>فاکتور #{detail.number} — {detail.reseller_name} — دورهٔ {detail.period_label}</DialogTitle>
           <DialogContent sx={{ display: "flex", flexDirection: "column" }}>
-            <Stack direction="row" spacing={3} sx={{ mb: 2, flexWrap: "wrap", flexShrink: 0 }}>
+            <Stack spacing={0.75} sx={{ mb: 1.5, flexShrink: 0 }}>
+              <InvoiceStatusChips invoice={detail} />
+              {detail.last_delivered_at && <Typography variant="body2">آخرین ارسال موفق: {fmtDate(detail.last_delivered_at)}</Typography>}
+              {OWED_STATES.includes(detail.status) && detail.due_on && <Typography variant="body2">سررسید: {fmtDate(detail.due_on)}</Typography>}
+              {detail.registration_blocked && OWED_STATES.includes(detail.status) && detail.display_status === "registration_blocked" && (
+                <Typography variant="body2" color="text.secondary">دسترسی نماینده به‌دلیل تکمیل‌نشدن ثبت‌نام ربات محدود شده است.</Typography>
+              )}
+            </Stack>
+            <Stack direction="row" spacing={1.5} useFlexGap sx={{ mb: 2, flexWrap: "wrap", flexShrink: 0 }}>
               <Typography variant="body2">مصرف کل: <b>{fmtGb(detail.usage_gb)}</b></Typography>
               <Typography variant="body2">قیمت هر گیگابایت: <b>{fmtNum(detail.price_per_gb)}</b></Typography>
               <Typography variant="body2">مبلغ: <b>{fmtToman(detail.amount_toman)}</b></Typography>
@@ -605,7 +651,7 @@ export default function Invoices() {
             </Box>
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => openInvoicePdf(detail.id).catch(() => show("خطا در دریافت PDF", "error"))} startIcon={<PictureAsPdfIcon />}>دانلود PDF</Button>
+            <Button disabled={downloadPdf.isPending} onClick={() => downloadPdf.mutate(detail)} startIcon={<PictureAsPdfIcon />}>دانلود PDF</Button>
             <Button onClick={detailDlg.close}>بستن</Button>
           </DialogActions>
         </>)}

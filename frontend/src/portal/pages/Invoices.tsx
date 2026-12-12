@@ -5,7 +5,7 @@ import { Box, Button, Card, Chip, IconButton, Stack, Table, TableBody, TableCell
 import PictureAsPdfIcon from "@mui/icons-material/esm/PictureAsPdf";
 import PaymentsIcon from "@mui/icons-material/esm/Payments";
 import { useQuery } from "@tanstack/react-query";
-import { portalInvoices, openPortalInvoicePdf, PortalInvoice } from "../portalClient";
+import { portalInvoices, downloadPortalInvoicePdf, PortalInvoice } from "../portalClient";
 import { DataState } from "../../components/DataState";
 import { fmtToman, fmtGb, fmtDate } from "../../format";
 import { EmptyState } from "../ui";
@@ -69,8 +69,8 @@ export default function PortalInvoices() {
                     <TableCell align="left">{fmtGb(inv.usage_gb)}</TableCell>
                     <TableCell align="left" sx={{ fontWeight: 750, whiteSpace: "nowrap" }}>{fmtToman(inv.amount_toman)}</TableCell>
                     <TableCell>
-                      <Stack direction="row" spacing={0.7} alignItems="center">
-                        <InvoiceStatusChips invoice={inv} />
+                      <Stack direction="row" spacing={0.7} useFlexGap flexWrap="wrap" alignItems="center">
+                        <InvoiceStatusChips invoice={inv} showDelivery={false} />
                         {inv.owed && <Chip size="small" color="error" variant="outlined" label="بدهکار" />}
                         {/* A deadline only moves the reminder/suspension clock — the invoice stays
                             payable, so this is information beside an ENABLED pay button. */}
@@ -96,7 +96,8 @@ export default function PortalInvoices() {
                           </Button>
                         )}
                         <Tooltip title="دریافت PDF">
-                          <IconButton size="small" onClick={() => openPortalInvoicePdf(inv.id)} aria-label="دانلود PDF فاکتور">
+                          <IconButton size="small" onClick={() => downloadPortalInvoicePdf(inv.id, inv.number)
+                            .catch(() => showPaymentFeedback("خطا در دریافت PDF", "error"))} aria-label="دانلود PDF فاکتور">
                             <PictureAsPdfIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>

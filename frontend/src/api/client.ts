@@ -1,5 +1,6 @@
 import type { FinancialRecordOut, InvoiceDetail, InvoiceOut, PaymentOut } from "./financialContracts";
 import { capacityRequest } from "./capacityRequest";
+import { downloadBlob } from "../download";
 import axios from "axios";
 
 import { queryClient } from "./queryClient";
@@ -45,12 +46,9 @@ api.interceptors.response.use(
   }
 );
 
-// Fetch the PDF WITH the auth header (a plain link would 401), then open it.
-export async function openInvoicePdf(invoiceId: number) {
-  const res = await api.get(`/api/invoices/${invoiceId}/pdf`, { responseType: "blob", timeout: 60000 });
-  const url = URL.createObjectURL(res.data as Blob);
-  window.open(url, "_blank");
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+export async function downloadInvoicePdf(invoiceId: number, number?: string) {
+  const res = await api.get<Blob>(`/api/invoices/${invoiceId}/pdf`, { responseType: "blob", timeout: 60000 });
+  downloadBlob(`invoice-${number ?? invoiceId}.pdf`, res.data);
 }
 
 // ---- meta ----

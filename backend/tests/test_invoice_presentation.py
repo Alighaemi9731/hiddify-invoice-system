@@ -64,3 +64,27 @@ async def test_rows_detail_filters_and_totals_share_one_status(
             await client.post('/api/invoices/discard-drafts', params={'period': inv.period_label})
             assert await data.session.get(Invoice, inv.id) is not None
             assert inv.collection_started_at == anchor
+
+
+async def test_invoice_list_distinguishes_unsent_debt_from_a_legacy_send(data):  # noqa: F811
+    legacy_sent, pending = data.invs[0], data.invs[-1]
+    legacy_sent.sent_at = dt.datetime(2026, 2, 28, tzinfo=dt.timezone.utc)
+    pending.issued_at = pending.collection_started_at = legacy_sent.sent_at
+    await data.session.commit()
+    async with _client(data) as client:
+        for value, expected in (("sent", legacy_sent), ("awaiting_delivery", pending)):
+            response = await client.get("/api/invoices", params={"financial_status": value})
+            assert response.headers["x-total-count"] == "1"
+            assert response.headers["x-total-amount-toman"] == str(int(expected.amount_toman))
+            assert [row["id"] for row in response.json()] == [expected.id]
+            assert response.json()[0]["financial_status"] == "issued"
+
+        old_filter = await client.get("/api/invoices", params={"financial_status": "issued"})
+        assert {row["id"] for row in old_filter.json()} == {legacy_sent.id, pending.id}
+        ordered = await client.get("/api/invoices", params={"sort": "list_status", "order": "asc"})
+        ids = [row["id"] for row in ordered.json()]
+        assert ids[0] == pending.id and ids[-1] == legacy_sent.id
+        csv = await client.get("/api/invoices/export.csv", params={"financial_status": "sent"})
+        assert csv.status_code == 200
+        assert "ارسال‌شده" in csv.text and "ارسال قبلی ثبت شده" in csv.text
+        assert "در انتظار ارسال" not in csv.text

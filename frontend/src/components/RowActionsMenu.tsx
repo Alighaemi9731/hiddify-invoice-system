@@ -46,7 +46,7 @@ export function RowActionIcons({ actions }: { actions: RowAction[] }) {
  * hover-only tooltips) and mis-tap-proof. The menu CLOSES before invoking `onClick`, so a
  * handler that opens `window.confirm()`/a dialog doesn't strand an open menu underneath.
  */
-export default function RowActionsMenu({ actions }: { actions: RowAction[] }) {
+export default function RowActionsMenu({ actions, moreLabel }: { actions: RowAction[]; moreLabel?: string }) {
   const [anchor, setAnchor] = useState<null | HTMLElement>(null);
   const primary = actions.filter((a) => a.primary);
   const overflow = actions.filter((a) => !a.primary);
@@ -57,7 +57,7 @@ export default function RowActionsMenu({ actions }: { actions: RowAction[] }) {
   };
 
   return (
-    <Stack direction="row" spacing={0.75} alignItems="center" justifyContent="flex-end" sx={{ flexWrap: "wrap" }}>
+    <Stack direction="row" spacing={0.75} useFlexGap alignItems="center" justifyContent="flex-end" sx={{ flexWrap: "wrap" }}>
       {primary.map((a) => (
         <Button
           key={a.key}
@@ -73,14 +73,17 @@ export default function RowActionsMenu({ actions }: { actions: RowAction[] }) {
       ))}
       {overflow.length > 0 && (
         <>
-          <IconButton
-            size="small"
-            aria-label="عملیات بیشتر"
-            onClick={(e) => setAnchor(e.currentTarget)}
-            sx={{ width: 40, height: 40 }}
-          >
-            <MoreVertIcon />
-          </IconButton>
+          {moreLabel ? (
+            <Button size="small" aria-haspopup="menu" aria-expanded={Boolean(anchor)}
+              onClick={(e) => setAnchor(e.currentTarget)} startIcon={<MoreVertIcon />} sx={{ minHeight: 40 }}>
+              {moreLabel}
+            </Button>
+          ) : (
+            <IconButton size="small" aria-label="عملیات بیشتر" aria-haspopup="menu" aria-expanded={Boolean(anchor)}
+              onClick={(e) => setAnchor(e.currentTarget)} sx={{ width: 40, height: 40 }}>
+              <MoreVertIcon />
+            </IconButton>
+          )}
           <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)}>
             {overflow.map((a) => (
               <MenuItem key={a.key} disabled={a.disabled} onClick={() => run(a)}>
