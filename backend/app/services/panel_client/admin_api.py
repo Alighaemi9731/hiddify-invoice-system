@@ -15,6 +15,7 @@ import logging
 import re
 import uuid as uuidlib
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Literal
 
@@ -181,6 +182,7 @@ class UserIdentity:
 
     panel_user_id: int | None
     added_by_uuid: str | None
+    enabled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -215,6 +217,7 @@ class AdminApiClient(PanelClient):
         # Numeric ids are volatile. This map lives only for this client/pass and is
         # populated by fresh per-target reads, never persisted across queue retries.
         self._user_targets: dict[tuple[str, int], str] = {}
+        self.activation_capacity: Callable[[str, int], AbstractAsyncContextManager] | None = None
 
     def _headers(self, panel, api_key: str | None = None) -> dict:  # noqa: ANN001
         # In Hiddify v2 the API key IS an admin's uuid. `api_key` lets a caller act AS a
@@ -315,6 +318,7 @@ class AdminApiClient(PanelClient):
         return UserIdentity(
             panel_user_id=uid if type(uid) is int and uid > 0 else None,
             added_by_uuid=str(owner).strip().lower() if owner else None,
+            enabled=data.get("enable") if isinstance(data.get("enable"), bool) else None,
         )
 
     async def get_user_id(  # noqa: ANN001
@@ -560,6 +564,7 @@ class AdminApiClient(PanelClient):
     ) -> None:
         """v14 UUID bulk API. Only freshly resolved targets, scoped to their actual owner."""
         targets = []
+        turning_on = 0
         for numeric_id in user_ids:
             uid = self._user_targets.get((panel.admin_api_base, numeric_id))
             if not uid:
@@ -569,6 +574,8 @@ class AdminApiClient(PanelClient):
                 raise RuntimeError("Bulk target identity changed; retry with fresh targets")
             if not api_key or not current.added_by_uuid or current.added_by_uuid.lower() != api_key.lower():
                 raise RuntimeError("Bulk target owner mismatch; refusing unscoped write")
+            if current.enabled is False:
+                turning_on += 1
             targets.append(uid)
         async with httpx.AsyncClient(timeout=max(self.timeout, 300), follow_redirects=False) as client:
             # A read-only capability probe before the first mutation. 401/403 is never a downgrade.
@@ -579,14 +586,18 @@ class AdminApiClient(PanelClient):
             if probe.json().get("user", {}).get("uuid") != targets[0]:
                 raise PanelOperationError("bulk_target_unconfirmed", retryable=True)
             write_error: Exception | None = None
-            try:
-                response = await client.post(
-                    f"{panel.admin_api_base}/users/bulk/", headers=self._headers(panel, api_key),
-                    json={"action": action, "uuids": targets},
-                )
-            except httpx.TransportError as exc:
-                write_error = exc
-                response = None
+            capacity = (self.activation_capacity(api_key, turning_on)
+                        if action == "enable" and turning_on and api_key and self.activation_capacity
+                        else nullcontext())
+            async with capacity:
+                try:
+                    response = await client.post(
+                        f"{panel.admin_api_base}/users/bulk/", headers=self._headers(panel, api_key),
+                        json={"action": action, "uuids": targets},
+                    )
+                except httpx.TransportError as exc:
+                    write_error = exc
+                    response = None
             if response is not None and response.status_code != 200:
                 code = "bulk_user_write"
                 if response.status_code == 400 and action == "enable":
@@ -772,6 +783,27 @@ class AdminApiClient(PanelClient):
             return None
         history = data.get("usage_history")
         return history if isinstance(history, dict) else None
+
+    async def activation_tree(self, panel, root: str) -> dict[str, dict]:  # noqa: ANN001
+        """Only the restoring root's live subtree. Never persist the raw admin response."""
+        async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as client:
+            response = await client.get(f"{panel.admin_api_base}/admins/", headers=self._headers(panel, root))
+        if response.status_code != 200:
+            raise PanelOperationError("activation_tree_unavailable", status=response.status_code)
+        data = response.json()
+        if not isinstance(data, dict) or data.get("me_uuid") != root or data.get("read_only"):
+            raise PanelOperationError("activation_tree_unconfirmed")
+        rows = data.get("admins")
+        if not isinstance(rows, list):
+            raise PanelOperationError("activation_tree_unconfirmed")
+        tree = {row["uuid"]: row for row in rows if isinstance(row, dict) and row.get("uuid")}
+        if len(tree) != len(rows) or root not in tree:
+            raise PanelOperationError("activation_tree_unconfirmed")
+        return tree
+
+    @writable_panel
+    async def set_active_limit(self, panel, uid: str, limit: int) -> None:  # noqa: ANN001
+        await self._patch_admin(panel, uid, {"max_active_users": limit}, api_key=panel.owner_uuid, verify=True)
 
     async def get_admin_limits(  # noqa: ANN001
         self, panel, admin_uuid: str, *, api_key: str | None = None

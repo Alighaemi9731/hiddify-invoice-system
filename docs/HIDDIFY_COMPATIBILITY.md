@@ -35,6 +35,16 @@ No full-panel id-map fallback is used. Per-user readback is required, including 
 the write response times out or gives an inconclusive count. Existing queues
 continue to carry their original UUID targets and resolve numeric ids anew each pass.
 
+For v14 activation, the panel counts every disabled target against active slots
+before applying a batch, including expired accounts. The restore worker reads
+live subtree totals and temporarily raises only insufficient active limits to
+the current active count plus the disabled targets in that batch. The scope
+ends at the restoring reseller. Independent restrictions and total user limits
+stay in place. The worker saves the old values before writing, verifies the
+reset after the request and resumes pending cleanup after a restart. A conflicting
+manual edit stops cleanup for review. A capacity rejection can also reduce the
+batch size for that owner. The v12 path is unchanged.
+
 Password operations distinguish a missing target from an unavailable extension. A v14
 target 404 requires both a valid capability response and confirmation from the owner
 admin API. Login verification uses a fresh session and keeps redirects on the panel

@@ -18,6 +18,7 @@ import os
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./data/enfint.db")
 os.environ.setdefault("SECRET_KEY", "k")
 
+import pytest  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from app.models import (  # noqa: E402
@@ -728,6 +729,63 @@ def test_resume_legacy_parent_restore_repairs_frozen_child_before_users(tmp_path
         assert (child.max_users_snapshot, child.max_active_users_snapshot) == (50, 50)
 
     _run(body, tmp_path, "frozen-restore.db")
+
+
+@pytest.mark.parametrize("room", [100, 0])
+def test_restore_adapts_to_v14_active_capacity(tmp_path, monkeypatch, room):
+    """The panel counts expired accounts in the request, but only active ones afterwards."""
+    from unittest.mock import AsyncMock
+
+    async def body(s, _Session):
+        parent, child = await _seed_tree(s)
+        parent.enforcement_state = child.enforcement_state = EnforcementState.enforced
+        users = {f"u{i}": "C" for i in range(1, 165)}
+        restore = EnforcementAction(
+            reseller_id=parent.id, action=EnforcementActionType.restore,
+            dry_run=False, status=EnforcementActionStatus.partial,
+            snapshot={"admins": ["P", "C"], "password_targets": ["P"],
+                      "users": {"up": "P", **users},
+                      "progress": _progress(phase="users", admins_done=["P", "C"], users_done=["up"])},
+        )
+        s.add(restore)
+        await s.commit()
+        enabled = set()
+        calls = []
+
+        async def identity(self, panel, uid):
+            return enforcement.UserIdentity(int(uid[1:]), "C")
+
+        async def bulk(self, panel, ids, enable, *, api_key):
+            calls.append((len(ids), enable, api_key))
+            active = sum(i % 4 == 0 for i in enabled)
+            if active + len(ids) > room:
+                raise enforcement.PanelOperationError("active_user_limit_reached", status=400)
+            assert enabled.isdisjoint(ids)
+            enabled.update(ids)
+
+        unlock = AsyncMock(return_value="updated")
+        monkeypatch.setattr(enforcement.AdminApiClient, "get_user_identity", identity)
+        monkeypatch.setattr(enforcement.AdminApiClient, "bulk_set_users_enabled", bulk)
+        monkeypatch.setattr(enforcement.AdminApiClient, "get_user", AsyncMock(return_value={"enable": True}))
+        monkeypatch.setattr(enforcement.AdminApiClient, "set_admin_password", unlock)
+        await enforcement._process_restore_action(s, restore, user_chunk_size=500, admin_parallelism=1)
+        await s.refresh(restore)
+        progress = restore.snapshot["progress"]
+        assert all(enable and key == "C" for _, enable, key in calls)
+        if room:
+            assert restore.status == EnforcementActionStatus.done
+            assert enabled == set(range(1, 165))
+            assert restore.affected_count == 165
+            assert not progress["users_failed"] and not progress["user_attempts"]
+            unlock.assert_awaited_once()
+        else:
+            assert restore.status == EnforcementActionStatus.failed
+            assert parent.enforcement_state == EnforcementState.enforced
+            assert set(progress["users_failed"]) == set(users)
+            assert not enabled and len(calls) <= 10 and calls[-1][0] == 1
+            unlock.assert_not_awaited()
+
+    _run(body, tmp_path, "restore-capacity.db")
 
 
 def test_password_retries_have_durable_backoff_and_one_terminal_alert(tmp_path, monkeypatch):

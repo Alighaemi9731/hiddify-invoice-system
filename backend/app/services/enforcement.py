@@ -44,6 +44,7 @@ from app.services.panel_client.admin_api import (
 )
 from app.services.periods import today as tehran_today
 from app.services.presence import reseller_absent, snapshot_present_filter
+from app.services.restore_capacity import CleanupPending, RestoreCapacity
 
 log = logging.getLogger("enforcement")
 
@@ -871,10 +872,11 @@ async def _run_user_chunks(
 
     total_patched = 0
     verb = "enable" if enable else "disable"
+    batch_sizes: dict[str, int] = {}
     while remaining:
         owner = users_map.get(remaining[0]) or ""
         same_owner = [u for u in remaining if (users_map.get(u) or "") == owner]
-        chunk = same_owner[:max(1, chunk_size)]
+        chunk = same_owner[:batch_sizes.get(owner, max(1, chunk_size))]
         try:
             await client.bulk_set_users_enabled(
                 panel, [panel_user_ids[u] for u in chunk], enable,
@@ -887,7 +889,19 @@ async def _run_user_chunks(
                 failed_users.pop(uuid, None)
             total_patched += len(chunk)
             action.error = None
+        except CleanupPending:
+            raise
         except Exception as exc:  # noqa: BLE001
+            # v14 checks the entire disabled batch against available active slots BEFORE
+            # writing, even for expired users. Smaller batches let it recount actual actives.
+            if (enable and isinstance(exc, PanelOperationError) and exc.status == 400
+                    and exc.code == "active_user_limit_reached"):
+                if len(chunk) > 1:
+                    batch_sizes[owner] = len(chunk) // 2
+                    continue
+                # Even one cannot fit. Keep this owner's remaining targets recoverable
+                # without issuing a rejected request for every user.
+                chunk = same_owner
             # The panel refused the OWNING admin's key. If that admin is definitively gone, no
             # number of retries brings it back and its users are unreachable through the scoped
             # path — skip them for good instead of burning five ticks on a dead credential and
@@ -1426,7 +1440,7 @@ async def queue_restore(
             prog["admin_attempts"] = {}
             snap["require_no_due"] = require_no_due
             for key in ("user_terminal", "admin_terminal", "password_terminal",
-                        "password_admin_attempts", "retry_not_before"):
+                        "password_admin_attempts", "cleanup_attempts", "retry_not_before"):
                 prog.pop(key, None)
             snap["reason"] = reason
             existing.snapshot = snap
@@ -1664,6 +1678,8 @@ async def _notify_owner_failed(session: AsyncSession, action: EnforcementAction)
         rows.append(f"تغییر وضعیت لینک ورود {len(progress['password_admins_failed'])} ادمین تأیید نشد.")
     if progress.get("admins_zero_capture"):
         rows.append(f"سقف قابل‌بازگردانی {len(progress['admins_zero_capture'])} ادمین نامعلوم است.")
+    if progress.get("temporary_active_limits"):
+        rows.append("بازگشت سقف موقت کاربران فعال به مقدار قبلی تأیید نشد. سقف پنل را بررسی کنید.")
     if progress.get("admins_failed"):
         rows.append(f"تغییر سقف {len(progress['admins_failed'])} ادمین تکمیل نشد.")
     if progress.get("users_failed"):
@@ -1955,6 +1971,23 @@ async def _process_restore_action(
     user_chunk_size: int,
     admin_parallelism: int,
 ) -> dict:
+    try:
+        return await _restore(session, action, user_chunk_size, admin_parallelism)
+    except CleanupPending:
+        progress = _progress(action.snapshot)
+        attempts = progress.get("cleanup_attempts", 0) + 1
+        progress["cleanup_attempts"] = attempts
+        action.error = "temporary_active_limit_unverified"
+        action.status = (EnforcementActionStatus.failed if attempts >= _MAX_RETRIES
+                         else EnforcementActionStatus.partial)
+        flag_modified(action, "snapshot")
+        await session.commit()
+        return {action.status.value: 1}
+
+
+async def _restore(
+    session: AsyncSession, action: EnforcementAction, user_chunk_size: int, admin_parallelism: int,
+) -> dict:
     """Process one queued restore action.
 
     Phase 1 — admin limits: all admins restored in parallel (bounded by admin_parallelism).
@@ -1972,7 +2005,20 @@ async def _process_restore_action(
         await session.commit()
         return {"failed": 1}
 
-    snapshot = action.snapshot or {}
+    if action.snapshot is None:
+        action.snapshot = {}
+    snapshot = action.snapshot
+    panel = await session.get(Panel, reseller.panel_id)
+    if panel is None:
+        action.status = EnforcementActionStatus.failed
+        action.error = "panel not found"
+        await session.commit()
+        return {"failed": 1}
+    progress = _progress(snapshot)
+    client = AdminApiClient()
+    capacity = RestoreCapacity(session, action, client, panel, reseller, progress)
+    await capacity.recover()
+
     from app.services import registration_policy
     if await registration_policy.blocking(session, reseller) or (
         snapshot.get("reason") == "registration-completed"
@@ -1987,16 +2033,6 @@ async def _process_restore_action(
         action.error = "restore canceled: reseller still has a due invoice"
         await session.commit()
         return {"failed": 1}
-
-    panel = await session.get(Panel, reseller.panel_id)
-    if panel is None:
-        action.status = EnforcementActionStatus.failed
-        action.error = "panel not found"
-        await session.commit()
-        return {"failed": 1}
-
-    progress = _progress(snapshot)
-    client = AdminApiClient()
 
     if (obsolete := await _abort_if_admin_gone(session, action, client, panel, reseller)):
         # Nothing left to give back: the admin (and with it its users) is off the panel. Leaving the
@@ -2085,6 +2121,11 @@ async def _process_restore_action(
         await session.commit()
 
     # ── Phase 2: re-enable users ──────────────────────────────────────────────
+    capacity.eligible = {
+        uid: by_uuid[uid] for uid in admins
+        if uid in by_uuid and uid in done_admins and uid not in independent
+    }
+    client.activation_capacity = capacity.for_batch
     users_map: dict[str, str] = dict(snapshot.get("users") or {})
     done_users: set[str] = set(progress.get("users_done") or [])
     missing_users: set[str] = set(progress.get("users_missing") or [])

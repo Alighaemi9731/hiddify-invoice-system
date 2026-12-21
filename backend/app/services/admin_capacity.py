@@ -115,13 +115,17 @@ async def _authorized_key(session: AsyncSession, panel: Panel | None, reseller: 
     return panel.owner_uuid
 
 
+def capacity_lock_key(reseller_id: int) -> int:
+    return 3_720_000_000 + reseller_id
+
+
 async def bump_limits(
     session: AsyncSession, reseller: Reseller, amount: int, *, request_key: str | None = None,
 ) -> tuple[int, int]:
     if not 0 < amount <= 5000 or (request_key is not None and not 0 < len(request_key) <= 128):
         raise ValueError("درخواست افزایش ظرفیت معتبر نیست.")
     key = request_key or uuid4().hex
-    async with session_lock(session, 3_720_000_000 + reseller.id, wait=True):
+    async with session_lock(session, capacity_lock_key(reseller.id), wait=True):
         change = await session.get(CapacityChange, (reseller.id, key), populate_existing=True)
         if change and change.amount != amount:
             raise ValueError("شناسهٔ درخواست برای مقدار دیگری استفاده شده است.")
