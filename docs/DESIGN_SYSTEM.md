@@ -154,7 +154,7 @@ The `info` and `primary` colors share their values. Text has two authored tiers;
 | Drawer paper (= chrome recipe since `v1.100.5`/C16) | `rgba(255,255,255,.55)` | `rgba(28,28,30,.50)`, `blur(48px) saturate(220%) brightness(1.03)`, border `glass.chrome.sidebarBorder` | `src/theme.ts` MuiDrawer block, via `src/themeTokens.ts` |
 | AppBar | `rgba(255,255,255,0.80)` | `rgba(0,0,0,0.60)`, `blur(40px) saturate(180%)`, noise, ring `0 0 0 0.5px` | `src/theme.ts:270-283` |
 | BottomNav | `rgba(255,255,255,0.86)` | `rgba(0,0,0,0.72)`, `blur(40px) saturate(180%)` | `src/components/BottomNav.tsx:38-41` |
-| Desktop sidebar (admin & portal — chrome tokens since DS04) | `rgba(255,255,255,.55)` | `rgba(28,28,30,.50)`, `CHROME_BLUR` | `src/themeTokens.ts` via `sidebarGlassSx` in `src/components/Layout.tsx` + `src/portal/PortalLayout.tsx` |
+| Desktop sidebar (admin & portal — chrome tokens since DS04) | `rgba(255,255,255,.55)` | `rgba(28,28,30,.50)`, `CHROME_BLUR` | `src/themeTokens.ts` via `src/components/sidebarStyles.ts` |
 | Tooltip | `rgba(255,255,255,0.92)` | `rgba(28,28,30,0.92)`, `blur(40px) saturate(180%)`, noise | `src/theme.ts:461-481` |
 | Snackbar | `rgba(255,255,255,0.88)` | `rgba(28,28,30,0.88)`, `blur(40px) saturate(180%)` | `src/theme.ts:495-509` |
 | Modal backdrop | `rgba(0,0,0,0.20)` | `rgba(0,0,0,0.50)` | `src/theme.ts:253-257` |
@@ -180,8 +180,8 @@ Recurring `rgba(255,255,255,…)` / `rgba(0,0,0,…)` interaction tints:
 | Table cell border | `rgba(0,0,0,0.06)` | `rgba(255,255,255,0.05)` | `src/theme.ts:404-408` |
 | Tab selected bg | `rgba(255,255,255,0.80)` + `blur(20px) saturate(180%)` | `rgba(255,255,255,0.10)` | `src/theme.ts:434-441` |
 | Tab hover bg | `rgba(0,0,0,0.04)` | `rgba(255,255,255,0.05)` | `src/theme.ts:443-445` |
-| Nav item selected bg / selected-hover | `rgba(255,255,255,.60)` / `rgba(255,255,255,.76)` | `rgba(255,255,255,.07)` / `rgba(255,255,255,.10)` | `src/components/Layout.tsx:79-88` |
-| Nav item hover bg | `rgba(255,255,255,.38)` | `rgba(255,255,255,.05)` | `src/components/Layout.tsx:101-103` |
+| Nav item selected bg / selected-hover | `rgba(255,255,255,.60)` / `rgba(255,255,255,.76)` | `rgba(255,255,255,.07)` / `rgba(255,255,255,.10)` | `src/components/AppShell.tsx` |
+| Nav item hover bg | `rgba(255,255,255,.38)` | `rgba(255,255,255,.05)` | `src/components/AppShell.tsx` |
 | SegmentedTabs container bg / tab hover | `rgba(255,255,255,0.55)` / `rgba(255,255,255,.55)` | `rgba(255,255,255,0.05)` / `rgba(255,255,255,.06)` | `src/components/SegmentedTabs.tsx:33,76-78` |
 | Select dropdown icon | `rgba(0,0,0,0.28)` | `rgba(255,255,255,0.35)` | `src/theme.ts:295-298` |
 | Divider (MuiDivider) | `rgba(0,0,0,0.08)` | `rgba(255,255,255,0.08)` | `src/theme.ts:566-572` |
@@ -198,12 +198,12 @@ light/dark, `src/theme.ts:364`), `0.09` (tree toggle bg,
 `src/pages/resellers/ResellerIdentity.tsx:124`), `0.10/0.18` (SegmentedTabs selected
 light/dark, `src/components/SegmentedTabs.tsx:65-67`), `0.22` (input focus ring,
 `src/theme.ts:327`), `0.28` (selection), `0.40/0.55` (contained button glow rest/hover,
-`src/theme.ts:350-351`), `0.42` (nav accent-bar glow, `src/components/Layout.tsx:98`),
+`src/theme.ts:350-351`),
 `0.50` (tabs indicator glow, `src/theme.ts:455`), `0.80` (focus ring).
 
 ### 2.4 Color — categorical nav/icon palette
 
-One accent hex per destination, shared by the sidebar icon chips (admin + portal):
+One accent hex per destination, used for the current page icon in the header (admin + portal):
 
 | Destination | Hex | Source |
 |---|---|---|
@@ -340,8 +340,8 @@ established across pages (kept — it is the majority pattern; see §5-G6).
 (15 `src/pages/Dashboard.tsx:253`, 16 `src/portal/PayDialog.tsx:48`, 17 ×12 e.g.
 `src/portal/pages/Panels.tsx:76`), 15.5 login submit (`Login.tsx:340`), 18 pay-dialog
 amount emphasis (`src/portal/PayDialog.tsx:165`), 19 nav-chip icon
-glyphs (`Layout.tsx:196`) & login brand (`Login.tsx:414`), 23 StatCard icon glyphs
-(`StatCard.tsx:64`) & login h1 xs (`Login.tsx:192`), 25 login h1 sm, 27 donut center
+glyphs (`Layout.tsx:196`) & login brand (`Login.tsx:414`), 19 StatCard icon glyphs
+(`StatCard.tsx`), 23 login h1 xs (`Login.tsx:192`), 25 login h1 sm, 27 donut center
 (`Dashboard.tsx:453`), 36 help hero icon (`Help.tsx:325`), 48 success/error hero icons
 (`Setup.tsx:58`, `ErrorBoundary.tsx:41`), `{1.35rem, 1.65rem}` StatCard value xs/sm
 (`StatCard.tsx:37`).
@@ -361,7 +361,7 @@ radii are ×14 multipliers (§ preamble).
 |---|---|---|---|
 | focus | 4px | `:focus-visible` ring corners | `src/theme.ts:213` |
 | hairline | 2px | Tabs indicator | `src/theme.ts:453-454` |
-| micro | 3–4px | progress bars (3: `CapacityBar.tsx:24`, `Subs.tsx:42`; 4: theme LinearProgress `src/theme.ts:547`, storefront plan bars `StorefrontDashboardPage.tsx:109`), nav accent bar 3px (`Layout.tsx:96`) | |
+| micro | 3–4px | progress bars (3: `CapacityBar.tsx:24`, `Subs.tsx:42`; 4: theme LinearProgress `src/theme.ts:547`, storefront plan bars `StorefrontDashboardPage.tsx:109`) | |
 | small | 8px | scrollbar thumb (`src/theme.ts:140`), Tab (`src/theme.ts:432`), Tooltip (`src/theme.ts:466`), QR border (`AccountBackup.tsx:262`), tree connector corner (`ResellerIdentity.tsx:96`) | |
 | icon | 10px | IconButton (`src/theme.ts:526`), ListItemButton (`src/theme.ts:535`), login logo tile (`Login.tsx:405`) | |
 | switch | 11px | Switch track | `src/theme.ts:541` |
@@ -370,8 +370,8 @@ radii are ×14 multipliers (§ preamble).
 | card | 18px | MuiCard | `src/theme.ts:223` |
 | dialog | 20px | MuiDialog (0 when fullScreen) | `src/theme.ts:244-252` |
 | hero | 24px | login glass card `"24px"` | `src/pages/Login.tsx:156` |
-| sx-2 | 28px | icon chips 31px (`Layout.tsx:182`), rank tiles 30px (`Dashboard.tsx:534`), inset boxes (`PayDialog.tsx:34`, `portal/pages/Panels.tsx:69`) | |
-| sx-2.5 | 35px | nav items (`Layout.tsx:71`), logo tile 40px (`Layout.tsx:140`) | |
+| sx-2 | 28px | rank tiles 30px (`Dashboard.tsx:534`), inset boxes (`PayDialog.tsx:34`, `portal/pages/Panels.tsx:69`) | |
+| sx-2.5 | 35px | legacy logo and item radius | |
 | sx-3 | 42px | mobile row-cards (`ResellerMobileCard.tsx:32`, `Invoices.tsx:444`, `Payments.tsx:291`), portal-entry logo 56px (`PortalEntry.tsx:134`), Help accordions (`Help.tsx:259`), Settings sticky header (`Settings.tsx:602`), phone-preview card `{xs:3, sm:5}` (`StorefrontPreviewPage.tsx:29`) | |
 | pill (inputs) | `"50px"` | single-line OutlinedInput (`src/theme.ts:316`), SegmentedTabs container+tabs (`SegmentedTabs.tsx:33,57`), LiveRate (`LiveRate.tsx:41`) | |
 | pill (controls) | 980 | Button all variants+sizes (`src/theme.ts:341,354,363,366-367`), Chip (`src/theme.ts:374`) | |
@@ -395,8 +395,7 @@ The composite glass shadows (ring + depth + specular rim):
 | Alert rim | `inset 0 1px 0 rgba(255,255,255,0.90)` | `inset 0 1px 0 rgba(255,255,255,0.06)` | `src/theme.ts:489-491` |
 | Contained-primary button | `0 4px 14px alpha(primary,0.40)`; hover `0 6px 20px alpha(primary,0.55)` | same | `src/theme.ts:349-352` |
 | Tabs indicator glow | `0 0 8px 1px alpha(primary,0.50)` | same | `src/theme.ts:455` |
-| Nav item selected | `inset 0 1px 0 rgba(255,255,255,.96), 0 2px 12px -6px rgba(0,0,0,.18)` (neutralized DS04) | `inset 0 1px 0 rgba(255,255,255,.14), 0 2px 12px -6px rgba(0,0,0,.45)` | `src/components/Layout.tsx:82-84`, `src/portal/PortalLayout.tsx:71-73` |
-| Nav accent bar glow | `0 0 8px 2px alpha(primary,0.42)` | same | `src/components/Layout.tsx:98` |
+| Nav item selected | `inset 0 1px 0 rgba(255,255,255,.96), 0 2px 12px -6px rgba(0,0,0,.18)` (neutralized DS04) | `inset 0 1px 0 rgba(255,255,255,.14), 0 2px 12px -6px rgba(0,0,0,.45)` | `src/components/AppShell.tsx` |
 | Icon chip selected | `0 0 0 1px alpha(c,0.50), 0 4px 12px -4px alpha(c,0.55), inset 0 1px 0 rgba(255,255,255,.32)`; resting `inset 0 1px 0 rgba(255,255,255,.18)` | same | `src/components/Layout.tsx:188-194` |
 | Logo tile | `0 6px 18px -6px rgba(0,113,227,.55), inset 0 1.5px 0 rgba(255,255,255,.40)` | same | `src/components/Layout.tsx:145-148`, `src/pages/Login.tsx:408`, `src/portal/PortalLayout.tsx:115` |
 | Portal-entry logo | `0 8px 22px -8px rgba(0,113,227,.6)` | same | `src/portal/PortalEntry.tsx:137`, `src/portal/PortalLogin.tsx:93` |
@@ -405,7 +404,7 @@ The composite glass shadows (ring + depth + specular rim):
 | Captcha box / refresh button (login) | box bg `rgba(255,255,255,0.92)` both modes, border `rgba(255,255,255,.80)`, rim `inset 0 1px 0 rgba(255,255,255,.96)`; refresh border `rgba(255,255,255,.72)`, bg `rgba(255,255,255,.42)` → hover `rgba(255,255,255,.70)` | refresh border `rgba(255,255,255,.12)`, box border `rgba(255,255,255,.14)`, bg `rgba(255,255,255,.04)` → hover `rgba(255,255,255,.08)` | `src/pages/Login.tsx:262-314` |
 | Login hero card | light `0 32px 80px -24px rgba(0,0,0,.26), inset 0 1.5px 0 rgba(255,255,255,.98), inset 0 -1px 0 rgba(0,0,0,.04), 0 0 0 0.5px rgba(0,0,0,0.08)` (neutralized DS04); dark `0 32px 80px -24px rgba(0,0,0,.88), inset 0 1.5px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(0,0,0,.18), 0 0 0 0.5px rgba(255,255,255,.07)` | | `src/pages/Login.tsx:169-182` |
 | Settings header | light `0 8px 24px -16px rgba(0,0,0,.22)` (neutralized DS04) / dark `0 8px 24px -14px rgba(0,0,0,.65)` | | `src/pages/Settings.tsx` sticky header |
-| Sidebar inner edge | light `inset -1px 0 0 rgba(255,255,255,.60)` / dark `inset -1px 0 0 rgba(255,255,255,.05)` | | `src/components/Layout.tsx:250-252` |
+| Shell rim | Full chrome border with inset top highlight and soft outer shadow | | `src/components/sidebarStyles.ts` |
 | Login illustration | `filter: drop-shadow(0 28px 30px rgba(0,0,0,.14))` (neutralized DS04) | | `src/pages/Login.tsx:431` |
 
 MUI elevation shadows are suppressed where glass applies (`disableElevation` buttons
@@ -420,7 +419,7 @@ code, exported from `src/themeTokens.ts` and pinned by `src/test/theme-contract.
 | Tier | Recipe | Used by | Source |
 |---|---|---|---|
 | Chrome `CHROME_BLUR` | `blur(48px) saturate(220%) brightness(1.03)` | desktop sidebars, mobile Drawer (DS01), login hero card (DS03) | `src/themeTokens.ts`; `src/components/Layout.tsx`, `src/portal/PortalLayout.tsx`, `src/pages/Login.tsx` |
-| Tier‑2 `TIER2_BLUR` | `blur(40px) saturate(180%)` | Menu, Popover, Dialog, AppBar, Tooltip, Alert, Snackbar, BottomNav, selected Tab (DS01), selected nav item, SegmentedTabs, Settings sticky header, login captcha box + refresh (DS03) | `src/themeTokens.ts`; theme + component sites |
+| Tier‑2 `TIER2_BLUR` | `blur(40px) saturate(180%)` | Menu, Popover, Dialog, AppBar, Tooltip, Alert, Snackbar, BottomNav, selected Tab (DS01), SegmentedTabs, Settings sticky header, login captcha box + refresh (DS03) | `src/themeTokens.ts`; theme + component sites |
 | Tier‑1 `TIER1_BLUR` | light `blur(40px) saturate(180%)` / dark `blur(20px) saturate(140%)` | Cards, Accordions, resp-table row-cards, Settings section + side-nav Papers (DS03) | `src/themeTokens.ts`; `src/theme.ts` glassBlur + resp-table, `src/pages/Settings.tsx` |
 
 Historical drift (removed): hero `…brightness(1.04)`, Settings `28/200/1.02` and
@@ -454,14 +453,14 @@ login zones `2` (`Login.tsx:145,394`), Settings sticky header `3`
 | Token | Value | Source |
 |---|---|---|
 | Standard ease | `EASE_ENTRANCE` tuple + `ENTRANCE_BEZIER` string (= `cubic-bezier(.22,1,.36,1)`) in `src/themeTokens.ts` (DS08) | consumed by motion.tsx, Dashboard, theme keyframes, Login |
-| Spring (overshoot) | `SPRING_BEZIER` (= `cubic-bezier(.34,1.56,.64,1)`) in `src/themeTokens.ts` (DS08) | theme buttons/icon-buttons, both layouts' nav-icon transitions |
+| Spring (overshoot) | `SPRING_BEZIER` (= `cubic-bezier(.34,1.56,.64,1)`) in `src/themeTokens.ts` (DS08) | theme buttons/icon-buttons |
 | Micro state transitions | `.14s` (button/icon transform), `.15s` (input shadow/border, row bg, ListItemButton), `.18s` (tab/nav bg, select icon), `.2s` (card shadow, bg-color, misc `"0.2s"` `Settings.tsx:582`) | `src/theme.ts:224,297,317,345,412,433,527,535`, `src/components/Layout.tsx:105` |
 | Row entrance | `rowIn .36s` both + stagger `i*28ms` for rows 1–14 | `src/theme.ts:96-101,161-173` |
 | Page entrance | fade+rise 14px, `.4s` EASE (`PageTransition`); `Reveal` 16px `.45s` (+delay) | `src/components/motion.tsx:12-22,47-57` |
 | Login card entrance | `glassIn .55s` (scale .97→1, rise 8px) | `src/theme.ts:165-168`, `src/pages/Login.tsx:184` |
 | Dashboard staggers | stat cards `.45s`, delay `index*0.07`; meter bars width anim `.65s`, delay `.15 + index*0.06` | `src/pages/Dashboard.tsx:352-354,401-404` |
 | CountUp | numbers animate 0→value over `1.2s` EASE | `src/components/motion.tsx:29-44` |
-| Hover lifts | buttons `translateY(-1px)` + opacity .90; StatCard `translateY(-2px)`; active press `scale(.97)`; IconButton hover `scale(1.10)` / active `scale(.94)`; nav icon `scale(1.14) rotate(-3deg)` | `src/theme.ts:346-347,528-529`, `src/components/StatCard.tsx:16`, `src/components/Layout.tsx:104` |
+| Hover lifts | buttons `translateY(-1px)` + opacity .90; StatCard `translateY(-2px)`; active press `scale(.97)`; IconButton hover `scale(1.10)` / active `scale(.94)` | `src/theme.ts:346-347,528-529`, `src/components/StatCard.tsx:16`, `src/components/Layout.tsx:104` |
 | Reduced motion | all animations/transitions forced to `0.001ms` | `src/theme.ts:206-208`; CountUp snaps (`src/components/motion.tsx:32-37`) |
 | Toast auto-hide | 4500ms | `src/components/Toast.tsx:16` |
 
@@ -473,14 +472,11 @@ login zones `2` (`Login.tsx:145,394`), Settings sticky header `3`
   `up("md")` desktop sidebar (2×, `src/components/Layout.tsx:59`), `down("sm")` →
   full-screen dialogs (`src/responsive.ts:5-8`). Raw CSS mobile query
   `@media (max-width:599.95px)` (`src/theme.ts:176`).
-- Layout constants: sidebar **256px** for BOTH apps via `SIDEBAR_WIDTH`
-  (`src/themeTokens.ts`, consumed by `src/components/Layout.tsx` +
-  `src/portal/PortalLayout.tsx` — §5-C10 resolved DS05); Settings side nav
-  240px sticky top 80 (`src/pages/Settings.tsx:623`); content padding
-  `p: { xs: 2, md: 3 }` (16/24px) + mobile bottom clearance
-  `calc(76px + env(safe-area-inset-bottom))` (`src/components/Layout.tsx:314`,
-  `src/portal/PortalLayout.tsx:240` without the clearance); BottomNav height 60
-  (`src/components/BottomNav.tsx:48`); login split `46% / 54%` at md
+- Layout constants: both layouts use a 256px sidebar. The outer gutter and the gap
+  between surfaces are 10px on phones and 16px from md. Content has 8/16px inner
+  padding. The fixed 60px admin bottom navigation reserves its height plus a second
+  gutter below the content. The settings tabs are 240px wide on desktop.
+- Auth layout: login split `46% / 54%` at md
   (`src/pages/Login.tsx:127`); auth card max-widths 520 (login `Login.tsx:154`),
   480/460 (setup `Setup.tsx:93,56`), 420 (portal entry `PortalEntry.tsx:129`).
 - Spacing: default **8px** MUI unit (not overridden). Recurring rhythm: page header
@@ -489,9 +485,8 @@ login zones `2` (`Login.tsx:145,394`), Settings sticky header `3`
   `src/portal/ui.tsx:18`), stacked forms `Stack spacing={2}`, dense chips
   `spacing={0.8}`, mobile card list `spacing={1.2}` in `p: 1.5`
   (`src/pages/Invoices.tsx:441`).
-- Safe-areas: `viewport-fit=cover` (`index.html:5`), AppBar
-  `pt: env(safe-area-inset-top)` (`src/components/Layout.tsx:289`), BottomNav
-  `pb: env(safe-area-inset-bottom)` (`src/components/BottomNav.tsx:41`).
+- Safe areas sit outside the shell, sticky surfaces and mobile drawer. The sidebar
+  height subtracts both vertical gutters and safe insets from the dynamic viewport.
 
 ### 2.15 Ambient backgrounds (beyond the body glow)
 
@@ -508,7 +503,7 @@ login zones `2` (`Login.tsx:145,394`), Settings sticky header `3`
 - StatCard corner wash: `radial-gradient(120% 120% at 100% 0%, alpha(accent, dark .16 |
   light .08) 0%, transparent 48%)` (`src/components/StatCard.tsx:24-26`).
 - Gloss overlays on tiles/chips: `linear-gradient(145deg, rgba(255,255,255,.24) 0%,
-  rgba(255,255,255,0) 60%)` on nav icon chips (`src/components/Layout.tsx:187`) and the
+  rgba(255,255,255,0) 60%)` on header icon chips (`src/components/AppShell.tsx`) and the
   same at `rgba(255,255,255,.28)` on StatCard tiles (`src/components/StatCard.tsx:56`);
   nav selected gloss `linear-gradient(175deg, rgba(255,255,255,.12) 0%,
   rgba(255,255,255,0) 60%)` (`src/components/Layout.tsx:81`); SegmentedTabs selected
@@ -593,9 +588,9 @@ Format: anatomy → states → exact tokens. Components inherit §2 unless noted
 ### 3.4 StatCard (`src/components/StatCard.tsx`)
 
 Anatomy: label (`body2`, secondary, 600) → value (`fontSize {1.35rem/1.65rem}`, weight
-850, `mt 1.4`, nowrap) → optional sub (12.5, `minHeight 21`) + trailing 44px icon tile
+850, full width, wrapping as needed) → optional sub (12.5, `minHeight 21`). A 36px icon tile shares the label row
 (radius `"14px"`, `alpha(accent,0.15)` bg, 145° gloss, `alpha(accent,0.25)` border,
-rim+glow shadow, glyph 23). Corner accent wash per §2.15. Hover: lift −2px, border
+rim+glow shadow, glyph 19). Corner accent wash per §2.15. Hover: lift −2px, border
 `alpha(accent, dark .5 / light .35)`, glow shadow §2.9. Values animate via `CountUp`.
 Default accent `#0071e3`.
 
@@ -696,29 +691,21 @@ Tooltip `{pct}% پر شده` / «بدون سقف».
 
 ### 3.13 App chrome
 
-- **AppBar:** sticky, glass per §2.2, `elevation 0`, bottom divider, safe-area top pad;
-  contents: burger (mobile), page title `h6` weight 800 (label from NAV), mode toggle
-  icon, user Chip (outlined, small; hidden on xs in admin)
-  (`src/components/Layout.tsx:286-312`, `src/portal/PortalLayout.tsx:219-238`; theme
-  `src/theme.ts:270-283`).
-- **Sidebar (admin):** desktop = sticky 256px chrome-glass column; brand block (40px
-  gradient logo tile radius sx‑2.5 + name subtitle1/800 + caption), divider, nav list,
-  logout (error-tinted hover `alpha(error, 0.08)`), version footer (caption, LTR).
-  Nav item: radius sx‑2.5, `mx 1.25 / my 0.3 / py 0.7`, label 14.5 (500→700 selected),
-  31px icon chip (radius sx‑2, per-destination accent, gloss, glyph 19); selected state
-  adds frosted bg + rim shadow + 1px border + 3px accent gradient bar with glow
-  (`insetInlineStart 4, top/bottom 9`); hover scales icon 1.14 rotate −3°
-  (`src/components/Layout.tsx:69-233`). Mobile: right-anchored temporary Drawer, same
-  content, width 256 (`src/components/Layout.tsx:274-284`).
-- **Sidebar (portal):** full parity with admin since DS05 (§5-C10) — 256px via
-  `SIDEBAR_WIDTH`, byte-identical `navItemSx` (selected backdrop-filter + gloss +
-  selected-hover + hover icon scale), icon chips with `GLOSS_NAV_CHIP` + spring
-  transition + selected rim inset (`src/portal/PortalLayout.tsx`). Deliberate
-  remaining differences: no version footer (portal API exposes no version endpoint —
-  N/A) and no BottomNav (D3 deferred).
-- **BottomNav (admin, phones):** fixed, glass, top divider, height 60, safe-area pb;
-  4 tabs + «بیشتر» (opens drawer), labels 11 (`src/components/BottomNav.tsx`). Portal
-  has none → §5-G3.
+Both roles use `src/components/AppShell.tsx` with the shared styles in
+`sidebarStyles.ts`. Use a full rim, soft shadow and visible canvas on all sides
+of the menu, app bar and content. Corners are 24px on the menu and desktop
+content, 18px on mobile content and toolbars. Keep document scrolling and the
+desktop table flex chain intact. Avoid clipping the route outlet.
+
+- The sticky sidebar and inset mobile drawer use the same brand, independently
+  scrollable groups of outline icons and a fixed account footer with logout.
+  The selected row has a glass highlight, stronger label and trailing dot.
+  Keep the current row in view when opening a long list or loading a deep link.
+  Admin shows the release version. The portal filters the storefront by availability.
+- The sticky app bar carries the destination icon chip, title, mode switch and
+  portal notifications. Mobile adds a menu opener and the drawer has a close button.
+- Admin phones keep four tabs and «بیشتر» in a floating 60px bottom bar.
+  Portal navigation uses the drawer.
 
 ### 3.14 Feedback & status components
 
@@ -774,7 +761,7 @@ Tooltip `{pct}% پر شده` / «بدون سقف».
 - **QR block:** white `#fff` box `p: 1` radius sx‑2 (QR must stay on white in dark
   mode), QRCodeSVG size 132 level M (`src/portal/PayDialog.tsx:17-25`); 2FA QR 170px
   with `rgba(120,130,170,0.28)` 8px border (`src/pages/AccountBackup.tsx:261-262`).
-- **Logo tiles:** 40px radius sx‑2.5 (sidebars), 40px radius `"10px"` rotate −4°
+- **Logo tiles:** 40px radius 14px (sidebars), 40px radius `"10px"` rotate −4°
   (login aside), 56px radius sx‑3 (portal entry/login) — gradient + §2.9 shadows
   → size/radius variants §5-C7.
 

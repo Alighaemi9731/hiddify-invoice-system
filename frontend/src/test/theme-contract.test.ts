@@ -96,8 +96,14 @@ describe("theme consumes the tier tokens (DS03)", () => {
 
 describe("MuiDrawer paper = chrome glass (C16)", () => {
   it("bounds the desktop sidebar and mobile drawer and lets the menu list scroll", () => {
-    expect(desktopSidebarSx.height).toBe("100dvh");
-    expect(sidebarDrawerSx["& .MuiDrawer-paper"].height).toBe("100dvh");
+    const drawer = sidebarDrawerSx["& .MuiDrawer-paper"];
+    expect(desktopSidebarSx.height).toContain("100dvh - ");
+    expect(desktopSidebarSx.height).toContain("env(safe-area-inset-bottom)");
+    expect(desktopSidebarSx.top).toContain("env(safe-area-inset-top)");
+    expect(drawer).toMatchObject({
+      height: desktopSidebarSx.height, top: desktopSidebarSx.top, borderRadius: "24px",
+    });
+    expect(drawer.insetInlineStart).toContain("var(--shell-gap)");
     expect(sidebarListSx).toMatchObject({ minHeight: 0, overflowY: "auto" });
   });
 

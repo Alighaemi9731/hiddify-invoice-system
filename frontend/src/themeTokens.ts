@@ -30,7 +30,7 @@ export const CHROME_SIDEBAR_BG = {
   dark: "rgba(28,28,30,.50)",
 } as const;
 
-/** Chrome sidebar/drawer inline-start hairline. */
+/** Chrome surface rim. */
 export const CHROME_SIDEBAR_BORDER = {
   light: "rgba(255,255,255,.75)",
   dark: "rgba(255,255,255,.10)",

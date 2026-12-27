@@ -1,3 +1,5 @@
+import { bottomBarHeight, bottomBarSx, surfaceSx } from "./sidebarStyles";
+import { TIER2_BLUR } from "../themeTokens";
 import { Box, BottomNavigation, BottomNavigationAction } from "@mui/material";
 import { useLocation, useNavigate } from "react-router-dom";
 import DashboardIcon from "@mui/icons-material/esm/Dashboard";
@@ -28,24 +30,20 @@ export default function BottomNav({ onMore }: { onMore: () => void }) {
   return (
     <Box
       sx={(t) => ({
-        display: { xs: "block", md: "none" },
-        position: "fixed",
-        insetInline: 0,
-        bottom: 0,
+        ...surfaceSx(t),
+        ...bottomBarSx,
+        overflow: "hidden",
         zIndex: t.zIndex.appBar,
-        borderTop: "1px solid",
-        borderColor: "divider",
-        backdropFilter: "blur(40px) saturate(180%)",
-        WebkitBackdropFilter: "blur(40px) saturate(180%)",
+        backdropFilter: TIER2_BLUR,
+        WebkitBackdropFilter: TIER2_BLUR,
         backgroundColor: t.palette.mode === "dark" ? "rgba(0,0,0,0.72)" : "rgba(255,255,255,0.86)",
-        pb: "env(safe-area-inset-bottom)",
       })}
     >
       <BottomNavigation
         showLabels
         value={current}
         onChange={(_e, v) => (v === "more" ? onMore() : nav(v))}
-        sx={{ bgcolor: "transparent", height: 60 }}
+        sx={{ bgcolor: "transparent", height: bottomBarHeight - 2 }}
       >
         {TABS.map((tab) => (
           <BottomNavigationAction
@@ -53,14 +51,14 @@ export default function BottomNav({ onMore }: { onMore: () => void }) {
             value={tab.value}
             label={tab.label}
             icon={tab.icon}
-            sx={{ minWidth: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
+            sx={{ minWidth: 0, px: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
           />
         ))}
         <BottomNavigationAction
           value="more"
           label="بیشتر"
           icon={<MoreHorizIcon />}
-          sx={{ minWidth: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
+          sx={{ minWidth: 0, px: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
         />
       </BottomNavigation>
     </Box>

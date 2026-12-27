@@ -27,29 +27,13 @@ export default function StatCard({
         pointerEvents: "none" }} />
       <CardContent sx={{ p: { xs: 2, sm: 2.5 }, "&:last-child": { pb: { xs: 2, sm: 2.5 } } }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1.5}>
-          <Box sx={{ minWidth: 0 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
-              {label}
-            </Typography>
-            <Typography
-              component="div"
-              sx={{
-                mt: 1.4, fontWeight: 850, color: "text.primary", lineHeight: 1.2,
-                fontSize: { xs: "1.35rem", sm: "1.65rem" }, whiteSpace: "nowrap",
-              }}
-            >
-              {value}
-            </Typography>
-            {sub && (
-              <Box sx={{ mt: 1, minHeight: 21, color: "text.secondary", fontSize: 12.5 }}>
-                {sub}
-              </Box>
-            )}
-          </Box>
+          <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
+            {label}
+          </Typography>
           {icon && (
             <Box sx={{
-              width: 44,
-              height: 44,
+              width: 36,
+              height: 36,
               borderRadius: "14px",
               display: "grid",
               placeItems: "center",
@@ -62,12 +46,26 @@ export default function StatCard({
               ].join(", "),
               color,
               flexShrink: 0,
-              "& svg": { fontSize: 23 },
+              "& svg": { fontSize: 19 },
             }}>
               {icon}
             </Box>
           )}
         </Stack>
+        <Typography
+          component="div"
+          sx={{
+            mt: 1, fontWeight: 850, color: "text.primary", lineHeight: 1.2,
+            fontSize: { xs: "1.35rem", sm: "1.65rem" }, overflowWrap: "anywhere",
+          }}
+        >
+          {value}
+        </Typography>
+        {sub && (
+          <Box sx={{ mt: 1, minHeight: 21, color: "text.secondary", fontSize: 12.5 }}>
+            {sub}
+          </Box>
+        )}
       </CardContent>
     </Card>
   );

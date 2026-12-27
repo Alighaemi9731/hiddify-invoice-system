@@ -768,7 +768,7 @@ export default function Settings() {
     <Box>
       <Stack direction="row" justifyContent="space-between" alignItems="center"
         sx={{
-          position: "sticky", top: 0, zIndex: 3, mb: 2, py: 1.25, px: 2, gap: 1.5, flexWrap: "wrap",
+          position: "sticky", top: "var(--below-header)", zIndex: 3, mb: 2, py: 1.25, px: 2, gap: 1.5, flexWrap: "wrap",
           borderRadius: 3,
           // frosted tier-2 glass (shows the ambient colour through) instead of a flat grey rectangle
           bgcolor: (t) => t.palette.mode === "dark" ? TIER2_BG.dark : TIER2_BG.light,
@@ -791,7 +791,7 @@ export default function Settings() {
       </Stack>
 
       <Box sx={{ display: "flex", flexDirection: compact ? "column" : "row", gap: 2, alignItems: "flex-start" }}>
-        <Paper variant="outlined" sx={{ flexShrink: 0, width: compact ? "100%" : 240, position: compact ? "static" : "sticky", top: 80, overflow: "hidden", backdropFilter: (t) => t.palette.mode === "dark" ? TIER1_BLUR.dark : TIER1_BLUR.light, WebkitBackdropFilter: (t) => t.palette.mode === "dark" ? TIER1_BLUR.dark : TIER1_BLUR.light }}>
+        <Paper variant="outlined" sx={{ flexShrink: 0, width: compact ? "100%" : 240, position: compact ? "static" : "sticky", top: "calc(var(--below-header) + 96px)", overflow: "hidden", backdropFilter: (t) => t.palette.mode === "dark" ? TIER1_BLUR.dark : TIER1_BLUR.light, WebkitBackdropFilter: (t) => t.palette.mode === "dark" ? TIER1_BLUR.dark : TIER1_BLUR.light }}>
           <Tabs
             orientation={compact ? "horizontal" : "vertical"}
             variant={compact ? "scrollable" : "standard"}
