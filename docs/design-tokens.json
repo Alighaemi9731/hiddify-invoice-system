@@ -37,12 +37,6 @@
       "dark": "radial-gradient(100% 40% at 50% 0%, rgba(41,151,255,0.06), transparent 60%)",
       "source": "src/theme.ts:89-93"
     },
-    "sidebarAmbient": {
-      "light": "radial-gradient(ellipse 120% 80% at 50% 0%, rgba(0,113,227,.18) 0%, transparent 70%)",
-      "dark": "radial-gradient(ellipse 120% 80% at 50% 0%, rgba(0,113,227,.26) 0%, transparent 70%)",
-      "note": "§5-C1 resolved (DS05): both layouts consume SIDEBAR_AMBIENT from src/themeTokens.ts; the admin violet variant is gone.",
-      "source": "src/themeTokens.ts SIDEBAR_AMBIENT; consumed by src/components/Layout.tsx + src/portal/PortalLayout.tsx"
-    },
     "brandGradient": { "value": "linear-gradient(145deg, #5ab5ff 0%, #0071e3 100%)", "source": "src/components/Layout.tsx:144" },
     "portalAuthWash": { "value": "radial-gradient(ellipse 80% 60% at 70% 0%, rgba(0,113,227,.14) 0%, transparent 60%)", "source": "src/portal/PortalEntry.tsx:125-126" },
     "glossOverlays": {
@@ -142,7 +136,7 @@
       "appBarRing": { "light": "0 0 0 0.5px rgba(0,0,0,0.08)", "dark": "0 0 0 0.5px rgba(255,255,255,0.08)" },
       "bottomNavBg": { "light": "rgba(255,255,255,0.86)", "dark": "rgba(0,0,0,0.72)" },
       "bottomNavBlur": "blur(40px) saturate(180%)",
-      "source": "src/components/sidebarStyles.ts; src/theme.ts; src/components/BottomNav.tsx"
+      "source": "src/components/Layout.tsx:245-253; src/theme.ts:270-283; src/components/BottomNav.tsx:38-41"
     },
     "nestedCardBg": { "light": "rgba(255,255,255,0.48)", "dark": "#232326", "source": "src/theme.ts:578-585" },
     "respTableRowBg": { "light": "rgba(255,255,255,0.72)", "dark": "rgba(36,36,38,0.94)", "source": "src/theme.ts:187" },
@@ -203,7 +197,7 @@
       "selectedHoverBg": { "light": "rgba(255,255,255,.76)", "dark": "rgba(255,255,255,.10)" },
       "hoverBg": { "light": "rgba(255,255,255,.38)", "dark": "rgba(255,255,255,.05)" },
       "selectedBorder": { "light": "rgba(255,255,255,.78)", "dark": "rgba(255,255,255,.10)" },
-      "source": "src/components/AppShell.tsx"
+      "source": "src/components/Layout.tsx:79-103"
     },
     "segmentedTabs": {
       "containerBg": { "light": "rgba(255,255,255,0.55)", "dark": "rgba(255,255,255,0.05)" },
@@ -274,8 +268,8 @@
         "15-17": "inline text-adjacent icons",
         "15.5": "login submit",
         "18": "pay-dialog amount emphasis",
-        "19": "menu, header, StatCard glyphs, login brand",
-        "23": "login h1 xs",
+        "19": "nav-chip glyphs, login brand",
+        "23": "StatCard icon glyphs, login h1 xs",
         "25": "login h1 sm",
         "27": "donut center",
         "36": "help hero icon",
@@ -301,8 +295,8 @@
     "card": { "value": 18, "source": "src/theme.ts:223" },
     "dialog": { "value": 20, "fullScreen": 0, "source": "src/theme.ts:244-252" },
     "loginHeroCard": { "value": "24px", "source": "src/pages/Login.tsx:156" },
-    "iconChip": { "value": "14px", "source": "src/components/AppShell.tsx" },
-    "navItemAndLogoTile": { "value": "14px", "source": "src/components/AppShell.tsx" },
+    "iconChip": { "value": "sx-2 (28px)", "source": "src/components/Layout.tsx:182" },
+    "navItemAndLogoTile": { "value": "sx-2.5 (35px)", "source": "src/components/Layout.tsx:71,140" },
     "mobileRowCard": { "value": "sx-3 (42px)", "source": "src/pages/resellers/ResellerMobileCard.tsx:32" },
     "pillInputs": { "value": "50px", "roles": "single-line inputs, SegmentedTabs, LiveRate", "source": "src/theme.ts:316" },
     "pillControls": { "value": 980, "roles": "Buttons, Chips; canonical spelling for badge/meter pills too (§5-C6)", "source": "src/theme.ts:341,374" },
@@ -318,6 +312,7 @@
       "source": "src/theme.ts:439-441"
     },
     "alertRimInset": { "light": "inset 0 1px 0 rgba(255,255,255,0.90)", "dark": "inset 0 1px 0 rgba(255,255,255,0.06)", "source": "src/theme.ts:489-491" },
+    "navAccentBarGlow": { "value": "0 0 8px 2px alpha(primary,0.42)", "source": "src/components/Layout.tsx:98" },
     "logoTile": { "value": "0 6px 18px -6px rgba(0,113,227,.55), inset 0 1.5px 0 rgba(255,255,255,.40)", "source": "src/components/Layout.tsx:145-148" },
     "statCardHover": { "light": "0 10px 28px -12px alpha(accent,0.45)", "dark": "0 8px 26px -10px alpha(accent,0.5)", "source": "src/components/StatCard.tsx:18-20" },
     "navItemSelected": {
@@ -371,6 +366,7 @@
       "iconButtonHover": "scale(1.10)",
       "iconButtonPress": "scale(.94)",
       "statCardLift": "translateY(-2px)",
+      "navIcon": "scale(1.14) rotate(-3deg)",
       "source": "src/theme.ts:346-347,528-529; src/components/StatCard.tsx:16; src/components/Layout.tsx:104"
     },
     "reducedMotion": { "value": "all animation/transition durations forced to 0.001ms", "source": "src/theme.ts:206-208" },
@@ -388,7 +384,7 @@
     "authCardMaxWidths": { "login": 520, "setupWizard": 480, "setupSuccess": 460, "portalEntry": 420, "source": "src/pages/Login.tsx:154; src/pages/Setup.tsx:93,56; src/portal/PortalEntry.tsx:129" },
     "spacingUnitPx": { "value": 8, "source": "MUI default (not overridden)" },
     "tableScrollArea": { "desktopMinimum": "10rem", "note": "At md and up, the main table fills the space left by page controls. Below md, the page scrolls vertically.", "source": "src/components/TablePage.tsx TableScrollArea" },
-    "zIndex": { "ambient": -1, "sidebarGlow": 0, "sidebarContent": 1, "loginZones": 2, "settingsStickyHeader": 3, "bottomNav": "theme.zIndex.appBar", "source": "src/theme.ts:156; src/components/Layout.tsx:129,133; src/pages/Login.tsx:145; src/pages/Settings.tsx:601; src/components/BottomNav.tsx:35" }
+    "zIndex": { "ambient": -1, "sidebarContent": 1, "loginZones": 2, "settingsStickyHeader": 3, "bottomNav": "theme.zIndex.appBar", "source": "src/theme.ts:156; src/components/Layout.tsx:129,133; src/pages/Login.tsx:145; src/pages/Settings.tsx:601; src/components/BottomNav.tsx:35" }
   },
   "charts": {
     "adapter": { "value": "src/components/EChart.tsx (canvas, tree-shaken Bar/Pie/Grid/Tooltip/Legend, ResizeObserver, notMerge+lazyUpdate)", "source": "src/components/EChart.tsx:10-40" },

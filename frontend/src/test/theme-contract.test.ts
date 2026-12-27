@@ -13,7 +13,6 @@ import {
   GLOSS_NAV_CHIP,
   GLOSS_NAV_SELECTED,
   GLOSS_STATCARD_TILE,
-  SIDEBAR_AMBIENT,
   SIDEBAR_WIDTH,
   SPRING_BEZIER,
   TIER1_BLUR,
@@ -47,15 +46,10 @@ describe("themeTokens spec pinning", () => {
     expect(TIER2_BG).toEqual({ light: "rgba(255,255,255,0.88)", dark: "rgba(28,28,30,0.82)" });
   });
 
-  it("chrome parity tokens are Apple blue, never violet (C1/C10, DS05)", () => {
+  it("keeps the original navigation gloss without a colored menu background", () => {
     expect(SIDEBAR_WIDTH).toBe(256);
-    expect(SIDEBAR_AMBIENT.dark).toBe(
-      "radial-gradient(ellipse 120% 80% at 50% 0%, rgba(0,113,227,.26) 0%, transparent 70%)",
-    );
-    expect(SIDEBAR_AMBIENT.light).toBe(
-      "radial-gradient(ellipse 120% 80% at 50% 0%, rgba(0,113,227,.18) 0%, transparent 70%)",
-    );
-    expect(SIDEBAR_AMBIENT.dark).not.toContain("139,92,246");
+    expect(desktopSidebarSx.backgroundImage).toBe("none");
+    expect(sidebarDrawerSx["& .MuiDrawer-paper"].backgroundImage).toBe("none");
     expect(GLOSS_NAV_SELECTED).toBe(
       "linear-gradient(175deg,rgba(255,255,255,.12) 0%,rgba(255,255,255,0) 60%)",
     );

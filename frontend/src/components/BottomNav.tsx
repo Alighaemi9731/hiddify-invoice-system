@@ -51,14 +51,14 @@ export default function BottomNav({ onMore }: { onMore: () => void }) {
             value={tab.value}
             label={tab.label}
             icon={tab.icon}
-            sx={{ minWidth: 0, px: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
+            sx={{ minWidth: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
           />
         ))}
         <BottomNavigationAction
           value="more"
           label="بیشتر"
           icon={<MoreHorizIcon />}
-          sx={{ minWidth: 0, px: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
+          sx={{ minWidth: 0, "& .MuiBottomNavigationAction-label": { fontSize: 11 } }}
         />
       </BottomNavigation>
     </Box>

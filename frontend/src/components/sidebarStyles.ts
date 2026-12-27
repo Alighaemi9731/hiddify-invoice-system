@@ -26,7 +26,7 @@ export const surfaceSx = ({ palette }: Theme) => ({
 });
 
 const menuSx = {
-  width: SIDEBAR_WIDTH, top, height: menuHeight,
+  width: SIDEBAR_WIDTH, top, height: menuHeight, backgroundImage: "none",
   borderRadius: "24px", overflow: "hidden",
 } as const;
 
@@ -46,9 +46,31 @@ export const sidebarDrawerSx = {
   },
 } as const;
 
+export const sidebarContentSx = {
+  position: "relative",
+  zIndex: 1,
+  display: "flex",
+  flexDirection: "column",
+  height: "100%",
+  "& > :not(.MuiList-root)": { flexShrink: 0 },
+} as const;
+
 export const sidebarListSx = {
-  flex: "1 1 auto", minHeight: 0, px: 1.25, py: 0.5,
-  overflowX: "hidden", overflowY: "auto", overscrollBehaviorY: "contain",
+  py: 1,
+  flex: "1 1 auto",
+  minHeight: 0,
+  overflowX: "hidden",
+  overflowY: "auto",
+  overscrollBehaviorY: "contain",
+} as const;
+
+export const mainSx = {
+  flexGrow: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "var(--shell-gap)",
+} as const;
+
+export const adminMainSx = {
+  ...mainSx,
+  pb: { xs: `calc(${bottomBarHeight}px + var(--shell-gap))`, md: 0 },
 } as const;
 
 export const headerSx = {

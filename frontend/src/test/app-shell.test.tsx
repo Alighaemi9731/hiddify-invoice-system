@@ -3,39 +3,43 @@ import { render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import AppShell from "../components/AppShell";
+import Layout from "../components/Layout";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { makeTheme } from "../theme";
 import { setMatchMedia } from "./setup";
 
-const items = [
-  { to: "/", label: "داشبورد", icon: null, color: "#0071e3" },
-  { to: "/invoices", label: "فاکتورها", icon: null, color: "#f59e0b" },
-];
+const logout = vi.fn();
+vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ username: "test", logout }) }));
+vi.mock("../api/client", () => ({ getInfo: async () => ({ version: "1.0" }) }));
 
 function renderAdmin() {
-  const logout = vi.fn();
+  const client = new QueryClient();
   render(
     <ThemeProvider theme={makeTheme("light")}>
-      <MemoryRouter>
-        <Routes>
-          <Route element={<AppShell area="admin" items={items} account="test" version="1.0" onLogout={logout} />}>
-            <Route index element={<div>آمار</div>} />
-            <Route path="/invoices" element={<div>اسناد</div>} />
-          </Route>
-        </Routes>
-      </MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Routes>
+            <Route element={<Layout />}>
+              <Route index element={<div>آمار</div>} />
+              <Route path="/invoices" element={<div>اسناد</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
     </ThemeProvider>
   );
-  return logout;
 }
 
 describe("admin shell", () => {
   it("keeps the active row, header and account in sync across desktop navigation", async () => {
     setMatchMedia(query => query.includes("min-width:900px"));
     const user = userEvent.setup();
-    const logout = renderAdmin();
+    renderAdmin();
     const menu = within(screen.getByRole("navigation", { name: "منوی مدیریت" }));
-    expect(menu.getByText("v1.0")).toBeVisible();
+    expect(await menu.findByText("v1.0")).toBeVisible();
+    const dashboard = menu.getByRole("button", { name: "داشبورد" });
+    expect(within(dashboard).getByTestId("DashboardIcon")).toBeVisible();
+    expect(dashboard.querySelector(".nav-icon")).toHaveStyle({ color: "#0071e3" });
     await user.click(menu.getByText("فاکتورها"));
     expect(menu.getByRole("button", { current: "page" })).toHaveTextContent("فاکتورها");
     expect(screen.getByRole("heading", { name: "فاکتورها" })).toBeVisible();
@@ -49,7 +53,7 @@ describe("admin shell", () => {
     renderAdmin();
     const open = screen.getByRole("button", { name: "باز کردن منو" });
     await user.click(open);
-    await user.click(screen.getByRole("button", { name: "بستن منو" }));
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("navigation")).toBeNull());
     await user.click(screen.getByText("بیشتر"));
     const menu = within(screen.getByRole("navigation"));
